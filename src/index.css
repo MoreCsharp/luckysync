@@ -1,0 +1,83 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+
+  body {
+    background-color: #060714;
+    background-image:
+      radial-gradient(circle at 18% 15%, rgba(99, 102, 241, 0.16), transparent 42%),
+      radial-gradient(circle at 82% 20%, rgba(236, 72, 153, 0.12), transparent 40%),
+      radial-gradient(circle at 50% 88%, rgba(245, 158, 11, 0.11), transparent 45%);
+    background-attachment: fixed;
+    overflow-x: hidden;
+  }
+}
+
+/* Subtle custom dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.35);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(251, 191, 36, 0.5);
+}
+
+@keyframes modalPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.84) translateY(16px);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.03) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-modal-pop {
+  animation: modalPop 0.36s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Custom sleek range slider for manual probability adjustment */
+input[type='range'].prob-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: rgba(255, 255, 255, 0.1);
+  height: 5px;
+  border-radius: 9999px;
+}
+
+input[type='range'].prob-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #fde047;
+  border: 2px solid #0b0d1e;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.7);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+input[type='range'].prob-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.2);
+}
