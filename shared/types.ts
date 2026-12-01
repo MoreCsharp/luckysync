@@ -30,6 +30,10 @@ export interface LotsDrawPayload {
 
 export interface ActiveDraw {
   drawId: string;
+  /** Present when triggered via simultaneous "Draw All" batch. */
+  batchId?: string;
+  poolId: string;
+  poolTitle: string;
   mode: DrawMode;
   winnerId: string;
   winnerLabel: string;
@@ -43,8 +47,22 @@ export interface ActiveDraw {
   lots?: LotsDrawPayload;
 }
 
+export interface DrawPool {
+  id: string;
+  title: string;
+  mode: DrawMode;
+  probabilityMode: ProbabilityMode;
+  removeAfterDraw: boolean;
+  options: DrawOption[];
+  currentRotation: number;
+  activeDraw: ActiveDraw | null;
+}
+
 export interface DrawHistoryItem {
   drawId: string;
+  batchId?: string;
+  poolId: string;
+  poolTitle: string;
   mode: DrawMode;
   winnerId: string;
   winnerLabel: string;
@@ -64,43 +82,57 @@ export interface RoomMember {
 
 export interface RoomState {
   roomId: string;
-  title: string;
-  mode: DrawMode;
-  probabilityMode: ProbabilityMode;
-  removeAfterDraw: boolean;
   permission: RoomPermission;
   hostId: string | null;
-  options: DrawOption[];
-  currentRotation: number;
-  activeDraw: ActiveDraw | null;
+  pools: DrawPool[];
   history: DrawHistoryItem[];
   members: RoomMember[];
   updatedAt: number;
 }
 
-export interface ConfigPatch {
+export interface PoolConfigPatch {
   title?: string;
   mode?: DrawMode;
   probabilityMode?: ProbabilityMode;
   removeAfterDraw?: boolean;
+  options?: DrawOption[];
+}
+
+export interface RoomInitPayload {
   permission?: RoomPermission;
+  pools?: Array<Partial<DrawPool>>;
+  // Legacy single-pool fallback fields
+  title?: string;
+  mode?: DrawMode;
+  probabilityMode?: ProbabilityMode;
+  removeAfterDraw?: boolean;
   options?: DrawOption[];
 }
 
 export type ClientMessage =
   | { type: 'join'; clientId: string; name: string }
   | { type: 'rename'; name: string }
-  | { type: 'update_config'; patch: ConfigPatch }
-  | { type: 'trigger_draw' }
-  | { type: 'clear_history' }
-  | { type: 'restore_all_options' }
-  | { type: 'disable_option'; optionId: string }
+  | { type: 'update_permission'; permission: RoomPermission }
+  | { type: 'update_pool'; poolId: string; patch: PoolConfigPatch }
+  | {
+      type: 'add_pool';
+      mode: DrawMode;
+      title?: string;
+      presetId?: string;
+      duplicateFromPoolId?: string;
+    }
+  | { type: 'remove_pool'; poolId: string }
+  | { type: 'trigger_draw'; poolId: string }
+  | { type: 'trigger_draw_all' }
+  | { type: 'clear_history'; poolId?: string }
+  | { type: 'restore_all_options'; poolId: string }
+  | { type: 'disable_option'; poolId: string; optionId: string }
   | { type: 'ping'; clientTime: number };
 
 export type ServerMessage =
   | { type: 'welcome'; selfId: string; state: RoomState; serverTime: number }
   | { type: 'state_sync'; state: RoomState; serverTime: number }
-  | { type: 'draw_started'; draw: ActiveDraw; state: RoomState; serverTime: number }
+  | { type: 'draw_started'; draws: ActiveDraw[]; state: RoomState; serverTime: number }
   | { type: 'members_updated'; members: RoomMember[]; hostId: string | null }
   | { type: 'pong'; clientTime: number; serverTime: number }
   | { type: 'error'; code: string; message: string };

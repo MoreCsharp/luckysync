@@ -517,6 +517,7 @@ export function renderLuxuryWheel(params: WheelRenderParams): void {
   const pivotY = cy - outerBezelRadius + size * 0.008;
   const pointerLen = size * 0.115;
   const pointerHalfW = size * 0.031;
+  const tangentAngle = Math.asin(Math.min(0.95, pointerHalfW / pointerLen));
 
   ctx.translate(pivotX, pivotY);
   ctx.rotate(flapperAngle);
@@ -524,18 +525,18 @@ export function renderLuxuryWheel(params: WheelRenderParams): void {
   // Drop shadow for floating 3D depth
   ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
   ctx.shadowBlur = 14;
+  ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 5;
 
-  // Sculpted arrowhead pointer body
-  const ptrGrad = ctx.createLinearGradient(-pointerHalfW, 0, pointerHalfW, pointerLen);
+  // Perfectly symmetric sculpted arrowhead pointer body (exact circle tangents)
+  const ptrGrad = ctx.createLinearGradient(0, -pointerHalfW, 0, pointerLen);
   ptrGrad.addColorStop(0, '#fef08a');
   ptrGrad.addColorStop(0.45, '#f59e0b');
   ptrGrad.addColorStop(1, '#b45309');
 
   ctx.beginPath();
   ctx.moveTo(0, pointerLen);
-  ctx.lineTo(-pointerHalfW, size * 0.012);
-  ctx.arc(0, 0, pointerHalfW, Math.PI * 0.9, Math.PI * 2.1, false);
+  ctx.arc(0, 0, pointerHalfW, Math.PI - tangentAngle, TWO_PI + tangentAngle, false);
   ctx.closePath();
   ctx.fillStyle = ptrGrad;
   ctx.fill();
@@ -544,14 +545,32 @@ export function renderLuxuryWheel(params: WheelRenderParams): void {
   ctx.strokeStyle = '#fef9c3';
   ctx.stroke();
 
-  // Center faceted ridge on the pointer
+  // Symmetric inner small pointer / faceted ridge centered cleanly along x = 0
+  ctx.shadowColor = 'transparent';
   ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+
+  const innerHalfW = pointerHalfW * 0.42;
+  const innerTopY = pointerHalfW * 0.42;
+  const innerTipY = pointerLen * 0.85;
+
+  // Left half of symmetric inner spear
   ctx.beginPath();
-  ctx.moveTo(0, pointerLen * 0.88);
-  ctx.lineTo(-pointerHalfW * 0.42, size * 0.014);
-  ctx.lineTo(0, size * 0.005);
+  ctx.moveTo(0, innerTipY);
+  ctx.lineTo(-innerHalfW, innerTopY);
+  ctx.lineTo(0, 0);
   ctx.closePath();
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
+  ctx.fill();
+
+  // Right half of symmetric inner spear
+  ctx.beginPath();
+  ctx.moveTo(0, innerTipY);
+  ctx.lineTo(innerHalfW, innerTopY);
+  ctx.lineTo(0, 0);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
   ctx.fill();
 
   // Glowing jewel pivot cap

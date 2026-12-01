@@ -2,13 +2,21 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   createDefaultOptions,
   createDrawPlan,
+  createDrawPool,
+  MAX_POOLS,
   pickSliceColor,
 } from '../shared/probability';
 import type {
+  ActiveDraw,
   ClientMessage,
-  ConfigPatch,
+  DrawHistoryItem,
+  DrawMode,
   DrawOption,
+  DrawPool,
+  PoolConfigPatch,
+  RoomInitPayload,
   RoomMember,
+  RoomPermission,
   RoomState,
   ServerMessage,
 } from '../shared/types';
@@ -31,23 +39,40 @@ const AVATAR_COLORS = [
   '#f97316',
 ];
 
-const MAX_HISTORY = 80;
+const MAX_HISTORY = 160;
 const MAX_OPTIONS = 60;
+
+interface PendingDisableEntry {
+  poolId: string;
+  optionId: string;
+  dueAt: number;
+}
 
 interface StoredRoomData {
   roomId: string;
-  title: string;
-  mode: RoomState['mode'];
-  probabilityMode: RoomState['probabilityMode'];
-  removeAfterDraw: boolean;
-  permission: RoomState['permission'];
+  permission: RoomPermission;
   hostId: string | null;
-  options: DrawOption[];
-  currentRotation: number;
-  activeDraw: RoomState['activeDraw'];
-  pendingDisableOptionId: string | null;
-  history: RoomState['history'];
+  pools: DrawPool[];
+  pendingDisables: PendingDisableEntry[];
+  history: DrawHistoryItem[];
   updatedAt: number;
+}
+
+/** Legacy v1 room data shape for transparent migration. */
+interface LegacyStoredRoomData {
+  roomId?: string;
+  title?: string;
+  mode?: DrawMode;
+  probabilityMode?: DrawPool['probabilityMode'];
+  removeAfterDraw?: boolean;
+  permission?: RoomPermission;
+  hostId?: string | null;
+  options?: DrawOption[];
+  currentRotation?: number;
+  activeDraw?: ActiveDraw | null;
+  pendingDisableOptionId?: string | null;
+  history?: Array<Partial<DrawHistoryItem>>;
+  updatedAt?: number;
 }
 
 export class DrawRoom extends DurableObject {
@@ -65,6 +90,162 @@ export class DrawRoom extends DurableObject {
     this.sqlReady = true;
   }
 
+  private sanitizeOptions(input: DrawOption[]): DrawOption[] {
+    return input.slice(0, MAX_OPTIONS).map((o, idx) => ({
+      id: typeof o.id === 'string' && o.id.trim() ? o.id.slice(0, 48) : `opt_${idx + 1}`,
+      label: typeof o.label === 'string' ? o.label.slice(0, 48) : `选项 ${idx + 1}`,
+      weight:
+        typeof o.weight === 'number' && Number.isFinite(o.weight) && o.weight > 0
+          ? Math.min(10000, Math.max(0.01, Math.round(o.weight * 100) / 100))
+          : 10,
+      color:
+        typeof o.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(o.color)
+          ? o.color
+          : pickSliceColor(idx),
+      enabled: Boolean(o.enabled),
+    }));
+  }
+
+  private sanitizePool(raw: Partial<DrawPool>, idx: number): DrawPool {
+    const mode: DrawMode = raw.mode === 'lots' ? 'lots' : 'wheel';
+    const id =
+      typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim().slice(0, 48)
+        : `pool_${idx + 1}_${crypto.randomUUID().slice(0, 6)}`;
+    const title =
+      typeof raw.title === 'string' && raw.title.trim()
+        ? raw.title.trim().slice(0, 40)
+        : mode === 'lots'
+          ? `灵签摇筒 ${idx + 1}`
+          : `炫彩轮盘 ${idx + 1}`;
+    const options =
+      Array.isArray(raw.options) && raw.options.length > 0
+        ? this.sanitizeOptions(raw.options)
+        : createDefaultOptions();
+
+    return {
+      id,
+      title,
+      mode,
+      probabilityMode: raw.probabilityMode === 'manual' ? 'manual' : 'equal',
+      removeAfterDraw: Boolean(raw.removeAfterDraw),
+      options,
+      currentRotation:
+        typeof raw.currentRotation === 'number' && Number.isFinite(raw.currentRotation)
+          ? raw.currentRotation
+          : 0,
+      activeDraw: null,
+    };
+  }
+
+  private migrateStoredData(raw: unknown, roomIdHint: string): StoredRoomData | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Partial<StoredRoomData> & LegacyStoredRoomData;
+
+    if (Array.isArray(obj.pools) && obj.pools.length > 0) {
+      const pools: DrawPool[] = obj.pools.slice(0, MAX_POOLS).map((p, idx) => ({
+        ...this.sanitizePool(p, idx),
+        activeDraw: p.activeDraw ?? null,
+      }));
+      const defaultPool = pools[0];
+      const history: DrawHistoryItem[] = Array.isArray(obj.history)
+        ? obj.history.slice(0, MAX_HISTORY).map((h) => ({
+            drawId: h.drawId || crypto.randomUUID(),
+            ...(h.batchId ? { batchId: h.batchId } : {}),
+            poolId: h.poolId || defaultPool.id,
+            poolTitle: h.poolTitle || defaultPool.title,
+            mode: h.mode === 'lots' ? 'lots' : 'wheel',
+            winnerId: h.winnerId || '',
+            winnerLabel: h.winnerLabel || '',
+            winnerColor: h.winnerColor || '#f59e0b',
+            probability: typeof h.probability === 'number' ? h.probability : 0,
+            triggeredByName: h.triggeredByName || '玩家',
+            timestamp: typeof h.timestamp === 'number' ? h.timestamp : Date.now(),
+          }))
+        : [];
+
+      const pendingDisables: PendingDisableEntry[] = Array.isArray(obj.pendingDisables)
+        ? obj.pendingDisables.filter(
+            (e): e is PendingDisableEntry =>
+              Boolean(e && typeof e.poolId === 'string' && typeof e.optionId === 'string'),
+          )
+        : [];
+
+      return {
+        roomId: obj.roomId || roomIdHint,
+        permission: obj.permission === 'host_only' ? 'host_only' : 'everyone',
+        hostId: obj.hostId ?? null,
+        pools,
+        pendingDisables,
+        history,
+        updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now(),
+      };
+    }
+
+    // Legacy v1 single-pool room migration
+    if (Array.isArray(obj.options)) {
+      const poolId = 'pool_1';
+      const poolTitle = (obj.title || '今天吃什么？').slice(0, 40);
+      const legacyDraw = obj.activeDraw
+        ? {
+            ...obj.activeDraw,
+            poolId: obj.activeDraw.poolId || poolId,
+            poolTitle: obj.activeDraw.poolTitle || poolTitle,
+          }
+        : null;
+
+      const pool: DrawPool = {
+        id: poolId,
+        title: poolTitle,
+        mode: obj.mode === 'lots' ? 'lots' : 'wheel',
+        probabilityMode: obj.probabilityMode === 'manual' ? 'manual' : 'equal',
+        removeAfterDraw: Boolean(obj.removeAfterDraw),
+        options:
+          obj.options.length > 0 ? this.sanitizeOptions(obj.options) : createDefaultOptions(),
+        currentRotation:
+          typeof obj.currentRotation === 'number' ? obj.currentRotation : 0,
+        activeDraw: legacyDraw,
+      };
+
+      const pendingDisables: PendingDisableEntry[] = obj.pendingDisableOptionId
+        ? [
+            {
+              poolId,
+              optionId: obj.pendingDisableOptionId,
+              dueAt: Date.now(),
+            },
+          ]
+        : [];
+
+      const history: DrawHistoryItem[] = Array.isArray(obj.history)
+        ? obj.history.slice(0, MAX_HISTORY).map((h) => ({
+            drawId: h.drawId || crypto.randomUUID(),
+            poolId: h.poolId || poolId,
+            poolTitle: h.poolTitle || poolTitle,
+            mode: h.mode === 'lots' ? 'lots' : 'wheel',
+            winnerId: h.winnerId || '',
+            winnerLabel: h.winnerLabel || '',
+            winnerColor: h.winnerColor || '#f59e0b',
+            probability: typeof h.probability === 'number' ? h.probability : 0,
+            triggeredByName: h.triggeredByName || '玩家',
+            timestamp: typeof h.timestamp === 'number' ? h.timestamp : Date.now(),
+          }))
+        : [];
+
+      return {
+        roomId: obj.roomId || roomIdHint,
+        permission: obj.permission === 'host_only' ? 'host_only' : 'everyone',
+        hostId: obj.hostId ?? null,
+        pools: [pool],
+        pendingDisables,
+        history,
+        updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now(),
+      };
+    }
+
+    return null;
+  }
+
   private loadData(roomIdHint = 'ROOM'): StoredRoomData {
     if (this.data) return this.data;
     this.ensureSql();
@@ -74,8 +255,11 @@ export class DrawRoom extends DurableObject {
 
     if (rows.length > 0) {
       try {
-        this.data = JSON.parse(rows[0].value) as StoredRoomData;
-        return this.data;
+        const migrated = this.migrateStoredData(JSON.parse(rows[0].value), roomIdHint);
+        if (migrated) {
+          this.data = migrated;
+          return this.data;
+        }
       } catch {
         // Fall through to default initialization
       }
@@ -83,16 +267,10 @@ export class DrawRoom extends DurableObject {
 
     this.data = {
       roomId: roomIdHint,
-      title: '今天吃什么？',
-      mode: 'wheel',
-      probabilityMode: 'equal',
-      removeAfterDraw: false,
       permission: 'everyone',
       hostId: null,
-      options: createDefaultOptions(),
-      currentRotation: 0,
-      activeDraw: null,
-      pendingDisableOptionId: null,
+      pools: [createDrawPool({ id: 'pool_1', mode: 'wheel', presetIndex: 0 })],
+      pendingDisables: [],
       history: [],
       updatedAt: Date.now(),
     };
@@ -147,15 +325,9 @@ export class DrawRoom extends DurableObject {
     const members = this.getMembers();
     return {
       roomId: data.roomId,
-      title: data.title,
-      mode: data.mode,
-      probabilityMode: data.probabilityMode,
-      removeAfterDraw: data.removeAfterDraw,
       permission: data.permission,
       hostId: data.hostId,
-      options: data.options,
-      currentRotation: data.currentRotation,
-      activeDraw: data.activeDraw,
+      pools: data.pools,
       history: data.history,
       members,
       updatedAt: data.updatedAt,
@@ -190,27 +362,53 @@ export class DrawRoom extends DurableObject {
     return data.hostId === memberId;
   }
 
-  private applyPendingDisableIfNeeded(): boolean {
+  private applyPendingDisables(opts?: { poolId?: string; upToTime?: number }): boolean {
     const data = this.loadData();
-    if (!data.pendingDisableOptionId) return false;
-    const targetId = data.pendingDisableOptionId;
-    data.pendingDisableOptionId = null;
+    if (data.pendingDisables.length === 0) return false;
+
+    const remaining: PendingDisableEntry[] = [];
     let changed = false;
-    data.options = data.options.map((opt) => {
-      if (opt.id === targetId && opt.enabled) {
-        changed = true;
-        return { ...opt, enabled: false };
+
+    for (const entry of data.pendingDisables) {
+      const matchPool = !opts?.poolId || entry.poolId === opts.poolId;
+      const matchTime = opts?.upToTime === undefined || entry.dueAt <= opts.upToTime;
+
+      if (matchPool && matchTime) {
+        const pool = data.pools.find((p) => p.id === entry.poolId);
+        if (pool) {
+          pool.options = pool.options.map((opt) => {
+            if (opt.id === entry.optionId && opt.enabled) {
+              changed = true;
+              return { ...opt, enabled: false };
+            }
+            return opt;
+          });
+        }
+      } else {
+        remaining.push(entry);
       }
-      return opt;
-    });
+    }
+
+    data.pendingDisables = remaining;
     if (changed) {
       this.saveData();
     }
     return changed;
   }
 
+  private async scheduleNextDisableAlarm(): Promise<void> {
+    const data = this.loadData();
+    if (data.pendingDisables.length === 0) return;
+    let earliest = data.pendingDisables[0].dueAt;
+    for (const entry of data.pendingDisables) {
+      if (entry.dueAt < earliest) earliest = entry.dueAt;
+    }
+    await this.ctx.storage.setAlarm(Math.max(Date.now() + 100, earliest));
+  }
+
   override async alarm(): Promise<void> {
-    const changed = this.applyPendingDisableIfNeeded();
+    const now = Date.now();
+    const changed = this.applyPendingDisables({ upToTime: now + 150 });
     if (changed) {
       this.broadcast({
         type: 'state_sync',
@@ -218,19 +416,66 @@ export class DrawRoom extends DurableObject {
         serverTime: Date.now(),
       });
     }
+    await this.scheduleNextDisableAlarm();
+  }
+
+  private applyPoolPatch(pool: DrawPool, patch: PoolConfigPatch): void {
+    if (typeof patch.title === 'string') {
+      pool.title = patch.title.trim().slice(0, 40) || '同步抽签';
+    }
+    if (patch.mode === 'wheel' || patch.mode === 'lots') {
+      if (pool.mode !== patch.mode) {
+        pool.mode = patch.mode;
+        // Clear completed previous-mode draw so stage starts clean when switching modes
+        if (
+          pool.activeDraw &&
+          Date.now() >= pool.activeDraw.startedAt + pool.activeDraw.durationMs
+        ) {
+          pool.activeDraw = null;
+        }
+      }
+    }
+    if (patch.probabilityMode === 'equal' || patch.probabilityMode === 'manual') {
+      pool.probabilityMode = patch.probabilityMode;
+    }
+    if (typeof patch.removeAfterDraw === 'boolean') {
+      pool.removeAfterDraw = patch.removeAfterDraw;
+    }
+    if (Array.isArray(patch.options)) {
+      pool.options = this.sanitizeOptions(patch.options);
+    }
   }
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const roomId = (url.searchParams.get('roomId') || 'ROOM').toUpperCase();
 
-    // Seed a brand new room with the creator's local configuration
+    // Seed a brand new room with the creator's local configuration (supports multiple pools)
     if (request.method === 'POST' && url.pathname.endsWith('/init')) {
       const data = this.loadData(roomId);
       data.roomId = roomId;
       try {
-        const body = (await request.json()) as Partial<ConfigPatch>;
-        this.applyPatchToData(data, body, true);
+        const body = (await request.json()) as RoomInitPayload;
+        if (body.permission === 'everyone' || body.permission === 'host_only') {
+          data.permission = body.permission;
+        }
+        if (Array.isArray(body.pools) && body.pools.length > 0) {
+          data.pools = body.pools
+            .slice(0, MAX_POOLS)
+            .map((p, idx) => this.sanitizePool(p, idx));
+        } else if (
+          body.title !== undefined ||
+          body.mode !== undefined ||
+          Array.isArray(body.options)
+        ) {
+          this.applyPoolPatch(data.pools[0], {
+            title: body.title,
+            mode: body.mode,
+            probabilityMode: body.probabilityMode,
+            removeAfterDraw: body.removeAfterDraw,
+            options: body.options,
+          });
+        }
       } catch {
         // Ignore malformed init payload; default state works fine
       }
@@ -301,48 +546,10 @@ export class DrawRoom extends DurableObject {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  private sanitizeOptions(input: DrawOption[]): DrawOption[] {
-    return input.slice(0, MAX_OPTIONS).map((o, idx) => ({
-      id: typeof o.id === 'string' && o.id.trim() ? o.id.slice(0, 48) : `opt_${idx + 1}`,
-      label: typeof o.label === 'string' ? o.label.slice(0, 48) : `选项 ${idx + 1}`,
-      weight:
-        typeof o.weight === 'number' && Number.isFinite(o.weight) && o.weight > 0
-          ? Math.min(10000, Math.max(0.01, Math.round(o.weight * 100) / 100))
-          : 10,
-      color:
-        typeof o.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(o.color)
-          ? o.color
-          : pickSliceColor(idx),
-      enabled: Boolean(o.enabled),
-    }));
-  }
-
-  private applyPatchToData(
-    data: StoredRoomData,
-    patch: ConfigPatch,
-    allowPermissionChange: boolean,
-  ): void {
-    if (typeof patch.title === 'string') {
-      data.title = patch.title.trim().slice(0, 40) || '同步抽签';
-    }
-    if (patch.mode === 'wheel' || patch.mode === 'lots') {
-      data.mode = patch.mode;
-    }
-    if (patch.probabilityMode === 'equal' || patch.probabilityMode === 'manual') {
-      data.probabilityMode = patch.probabilityMode;
-    }
-    if (typeof patch.removeAfterDraw === 'boolean') {
-      data.removeAfterDraw = patch.removeAfterDraw;
-    }
-    if (
-      allowPermissionChange &&
-      (patch.permission === 'everyone' || patch.permission === 'host_only')
-    ) {
-      data.permission = patch.permission;
-    }
-    if (Array.isArray(patch.options)) {
-      data.options = this.sanitizeOptions(patch.options);
-    }
+  private isPoolBusy(pool: DrawPool, now: number): boolean {
+    return Boolean(
+      pool.activeDraw && now < pool.activeDraw.startedAt + pool.activeDraw.durationMs - 200,
+    );
   }
 
   override async webSocketMessage(
@@ -388,7 +595,28 @@ export class DrawRoom extends DurableObject {
         return;
       }
 
-      case 'update_config': {
+      case 'update_permission': {
+        if (!this.canOperate(att.id, true)) {
+          this.send(ws, {
+            type: 'error',
+            code: 'FORBIDDEN',
+            message: '只有房主可以修改房间权限',
+          });
+          return;
+        }
+        if (msg.permission === 'everyone' || msg.permission === 'host_only') {
+          data.permission = msg.permission;
+          this.saveData();
+          this.broadcast({
+            type: 'state_sync',
+            state: this.buildPublicState(),
+            serverTime: Date.now(),
+          });
+        }
+        return;
+      }
+
+      case 'update_pool': {
         if (!this.canOperate(att.id)) {
           this.send(ws, {
             type: 'error',
@@ -397,8 +625,101 @@ export class DrawRoom extends DurableObject {
           });
           return;
         }
-        const isHost = data.hostId === att.id;
-        this.applyPatchToData(data, msg.patch, isHost);
+        const pool = data.pools.find((p) => p.id === msg.poolId);
+        if (!pool) return;
+        this.applyPoolPatch(pool, msg.patch);
+        this.saveData();
+        this.broadcast({
+          type: 'state_sync',
+          state: this.buildPublicState(),
+          serverTime: Date.now(),
+        });
+        return;
+      }
+
+      case 'add_pool': {
+        if (!this.canOperate(att.id)) {
+          this.send(ws, {
+            type: 'error',
+            code: 'FORBIDDEN',
+            message: '当前房间仅允许房主添加转盘或摇签',
+          });
+          return;
+        }
+        if (data.pools.length >= MAX_POOLS) {
+          this.send(ws, {
+            type: 'error',
+            code: 'POOL_LIMIT',
+            message: `最多同时设置 ${MAX_POOLS} 组转盘或摇签`,
+          });
+          return;
+        }
+
+        let newPool: DrawPool;
+        if (msg.duplicateFromPoolId) {
+          const source = data.pools.find((p) => p.id === msg.duplicateFromPoolId);
+          if (source) {
+            newPool = {
+              id: `pool_${crypto.randomUUID().slice(0, 8)}`,
+              title: `${source.title} (副本)`.slice(0, 40),
+              mode: source.mode,
+              probabilityMode: source.probabilityMode,
+              removeAfterDraw: source.removeAfterDraw,
+              options: source.options.map((o, idx) => ({
+                ...o,
+                id: `opt_${idx + 1}_${crypto.randomUUID().slice(0, 6)}`,
+              })),
+              currentRotation: 0,
+              activeDraw: null,
+            };
+          } else {
+            newPool = createDrawPool({
+              mode: msg.mode,
+              title: msg.title,
+              presetId: msg.presetId,
+              presetIndex: data.pools.length,
+            });
+          }
+        } else {
+          newPool = createDrawPool({
+            mode: msg.mode,
+            title: msg.title,
+            presetId: msg.presetId,
+            presetIndex: data.pools.length,
+          });
+        }
+
+        data.pools = [...data.pools, newPool];
+        this.saveData();
+        this.broadcast({
+          type: 'state_sync',
+          state: this.buildPublicState(),
+          serverTime: Date.now(),
+        });
+        return;
+      }
+
+      case 'remove_pool': {
+        if (!this.canOperate(att.id)) {
+          this.send(ws, {
+            type: 'error',
+            code: 'FORBIDDEN',
+            message: '当前房间仅允许房主删除转盘或摇签',
+          });
+          return;
+        }
+        if (data.pools.length <= 1) {
+          this.send(ws, {
+            type: 'error',
+            code: 'MIN_POOL',
+            message: '至少需要保留一组抽签',
+          });
+          return;
+        }
+        data.pools = data.pools.filter((p) => p.id !== msg.poolId);
+        data.pendingDisables = data.pendingDisables.filter(
+          (e) => e.poolId !== msg.poolId,
+        );
         this.saveData();
         this.broadcast({
           type: 'state_sync',
@@ -417,8 +738,12 @@ export class DrawRoom extends DurableObject {
           });
           return;
         }
-        data.pendingDisableOptionId = null;
-        data.options = data.options.map((o) => ({ ...o, enabled: true }));
+        const pool = data.pools.find((p) => p.id === msg.poolId);
+        if (!pool) return;
+        data.pendingDisables = data.pendingDisables.filter(
+          (e) => e.poolId !== msg.poolId,
+        );
+        pool.options = pool.options.map((o) => ({ ...o, enabled: true }));
         this.saveData();
         this.broadcast({
           type: 'state_sync',
@@ -437,10 +762,12 @@ export class DrawRoom extends DurableObject {
           });
           return;
         }
-        if (data.pendingDisableOptionId === msg.optionId) {
-          data.pendingDisableOptionId = null;
-        }
-        data.options = data.options.map((o) =>
+        const pool = data.pools.find((p) => p.id === msg.poolId);
+        if (!pool) return;
+        data.pendingDisables = data.pendingDisables.filter(
+          (e) => !(e.poolId === msg.poolId && e.optionId === msg.optionId),
+        );
+        pool.options = pool.options.map((o) =>
           o.id === msg.optionId ? { ...o, enabled: false } : o,
         );
         this.saveData();
@@ -461,7 +788,11 @@ export class DrawRoom extends DurableObject {
           });
           return;
         }
-        data.history = [];
+        if (msg.poolId) {
+          data.history = data.history.filter((h) => h.poolId !== msg.poolId);
+        } else {
+          data.history = [];
+        }
         this.saveData();
         this.broadcast({
           type: 'state_sync',
@@ -481,27 +812,29 @@ export class DrawRoom extends DurableObject {
           return;
         }
 
+        const pool = data.pools.find((p) => p.id === msg.poolId);
+        if (!pool) return;
+
         const now = Date.now();
-        if (
-          data.activeDraw &&
-          now < data.activeDraw.startedAt + data.activeDraw.durationMs - 200
-        ) {
+        if (this.isPoolBusy(pool, now)) {
           this.send(ws, {
             type: 'error',
             code: 'SPIN_IN_PROGRESS',
-            message: '当前正在抽签中，请等待本轮揭晓',
+            message: `「${pool.title}」正在抽签中，请等待本轮揭晓`,
           });
           return;
         }
 
-        // Apply any pending removal from the previous spin before picking the new winner
-        this.applyPendingDisableIfNeeded();
+        // Apply any pending removal for this pool before picking the new winner
+        this.applyPendingDisables({ poolId: pool.id });
 
         const draw = createDrawPlan({
-          mode: data.mode,
-          options: data.options,
-          probabilityMode: data.probabilityMode,
-          currentRotation: data.currentRotation,
+          poolId: pool.id,
+          poolTitle: pool.title,
+          mode: pool.mode,
+          options: pool.options,
+          probabilityMode: pool.probabilityMode,
+          currentRotation: pool.currentRotation,
           triggeredById: att.id,
           triggeredByName: att.name,
           now,
@@ -511,18 +844,20 @@ export class DrawRoom extends DurableObject {
           this.send(ws, {
             type: 'error',
             code: 'NO_OPTIONS',
-            message: '请至少保留一个有效签项后再开始抽签',
+            message: `「${pool.title}」请至少保留一个有效签项后再开始抽签`,
           });
           return;
         }
 
         if (draw.wheel) {
-          data.currentRotation = draw.wheel.finalRotation;
+          pool.currentRotation = draw.wheel.finalRotation;
         }
-        data.activeDraw = draw;
+        pool.activeDraw = draw;
         data.history = [
           {
             drawId: draw.drawId,
+            poolId: draw.poolId,
+            poolTitle: draw.poolTitle,
             mode: draw.mode,
             winnerId: draw.winnerId,
             winnerLabel: draw.winnerLabel,
@@ -534,18 +869,111 @@ export class DrawRoom extends DurableObject {
           ...data.history,
         ].slice(0, MAX_HISTORY);
 
-        if (data.removeAfterDraw) {
-          data.pendingDisableOptionId = draw.winnerId;
-          await this.ctx.storage.setAlarm(draw.startedAt + draw.durationMs + 500);
-        } else {
-          data.pendingDisableOptionId = null;
+        if (pool.removeAfterDraw) {
+          data.pendingDisables.push({
+            poolId: pool.id,
+            optionId: draw.winnerId,
+            dueAt: draw.startedAt + draw.durationMs + 500,
+          });
+          await this.scheduleNextDisableAlarm();
         }
 
         this.saveData();
 
         this.broadcast({
           type: 'draw_started',
-          draw,
+          draws: [draw],
+          state: this.buildPublicState(),
+          serverTime: Date.now(),
+        });
+        return;
+      }
+
+      case 'trigger_draw_all': {
+        if (!this.canOperate(att.id)) {
+          this.send(ws, {
+            type: 'error',
+            code: 'FORBIDDEN',
+            message: '当前房间仅允许房主发起抽签',
+          });
+          return;
+        }
+
+        const now = Date.now();
+        const batchId = data.pools.length > 1 ? crypto.randomUUID() : undefined;
+        const draws: ActiveDraw[] = [];
+        const historyEntries: DrawHistoryItem[] = [];
+        let hasBusyPool = false;
+
+        for (const pool of data.pools) {
+          if (this.isPoolBusy(pool, now)) {
+            hasBusyPool = true;
+            continue;
+          }
+
+          this.applyPendingDisables({ poolId: pool.id });
+
+          const draw = createDrawPlan({
+            poolId: pool.id,
+            poolTitle: pool.title,
+            batchId,
+            mode: pool.mode,
+            options: pool.options,
+            probabilityMode: pool.probabilityMode,
+            currentRotation: pool.currentRotation,
+            triggeredById: att.id,
+            triggeredByName: att.name,
+            now,
+          });
+
+          if (!draw) continue;
+
+          if (draw.wheel) {
+            pool.currentRotation = draw.wheel.finalRotation;
+          }
+          pool.activeDraw = draw;
+          draws.push(draw);
+          historyEntries.push({
+            drawId: draw.drawId,
+            ...(batchId ? { batchId } : {}),
+            poolId: draw.poolId,
+            poolTitle: draw.poolTitle,
+            mode: draw.mode,
+            winnerId: draw.winnerId,
+            winnerLabel: draw.winnerLabel,
+            winnerColor: draw.winnerColor,
+            probability: draw.winnerProbability,
+            triggeredByName: draw.triggeredByName,
+            timestamp: draw.startedAt + draw.durationMs,
+          });
+
+          if (pool.removeAfterDraw) {
+            data.pendingDisables.push({
+              poolId: pool.id,
+              optionId: draw.winnerId,
+              dueAt: draw.startedAt + draw.durationMs + 500,
+            });
+          }
+        }
+
+        if (draws.length === 0) {
+          this.send(ws, {
+            type: 'error',
+            code: hasBusyPool ? 'SPIN_IN_PROGRESS' : 'NO_OPTIONS',
+            message: hasBusyPool
+              ? '当前所有转盘与摇签均正在开奖中'
+              : '请至少保留一个包含有效签项的转盘或摇签',
+          });
+          return;
+        }
+
+        data.history = [...historyEntries.reverse(), ...data.history].slice(0, MAX_HISTORY);
+        await this.scheduleNextDisableAlarm();
+        this.saveData();
+
+        this.broadcast({
+          type: 'draw_started',
+          draws,
           state: this.buildPublicState(),
           serverTime: Date.now(),
         });

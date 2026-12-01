@@ -2,18 +2,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createDefaultOptions,
   createDrawPlan,
+  createDrawPool,
+  MAX_POOLS,
 } from '../../shared/probability';
 import type {
   ActiveDraw,
   ClientMessage,
-  ConfigPatch,
   DrawHistoryItem,
+  DrawMode,
   DrawOption,
+  DrawPool,
+  PoolConfigPatch,
+  RoomInitPayload,
+  RoomPermission,
   RoomState,
   ServerMessage,
 } from '../../shared/types';
 
-const STORAGE_KEY_LOCAL = 'lucksync_local_state_v1';
+const STORAGE_KEY_LOCAL = 'lucksync_local_state_v2';
+const STORAGE_KEY_LOCAL_LEGACY = 'lucksync_local_state_v1';
 const STORAGE_KEY_IDENTITY = 'lucksync_identity_v1';
 
 interface StoredIdentity {
@@ -50,61 +57,117 @@ function loadOrCreateIdentity(): StoredIdentity {
 }
 
 function createInitialLocalState(self: StoredIdentity): RoomState {
+  const selfMember = {
+    id: self.clientId,
+    name: self.name,
+    avatarColor: '#f59e0b',
+    isHost: true,
+    joinedAt: Date.now(),
+  };
+
   try {
-    const raw = localStorage.getItem(STORAGE_KEY_LOCAL);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<RoomState>;
-      if (Array.isArray(parsed.options) && parsed.options.length > 0) {
+    const rawV2 = localStorage.getItem(STORAGE_KEY_LOCAL);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as Partial<RoomState>;
+      if (Array.isArray(parsed.pools) && parsed.pools.length > 0) {
+        const pools: DrawPool[] = parsed.pools.slice(0, MAX_POOLS).map((p, idx) => ({
+          id: p.id || `pool_${idx + 1}`,
+          title: p.title || (p.mode === 'lots' ? `灵签摇筒 ${idx + 1}` : `炫彩轮盘 ${idx + 1}`),
+          mode: p.mode === 'lots' ? 'lots' : 'wheel',
+          probabilityMode: p.probabilityMode === 'manual' ? 'manual' : 'equal',
+          removeAfterDraw: Boolean(p.removeAfterDraw),
+          options:
+            Array.isArray(p.options) && p.options.length > 0
+              ? p.options
+              : createDefaultOptions(),
+          currentRotation: typeof p.currentRotation === 'number' ? p.currentRotation : 0,
+          activeDraw: null,
+        }));
+
+        const fallbackPool = pools[0];
+        const history: DrawHistoryItem[] = Array.isArray(parsed.history)
+          ? parsed.history.slice(0, 160).map((h) => ({
+              ...h,
+              poolId: h.poolId || fallbackPool.id,
+              poolTitle: h.poolTitle || fallbackPool.title,
+            }))
+          : [];
+
         return {
           roomId: '',
-          title: parsed.title || '今天吃什么？',
+          permission: 'everyone',
+          hostId: self.clientId,
+          pools,
+          history,
+          members: [selfMember],
+          updatedAt: Date.now(),
+        };
+      }
+    }
+
+    // Transparently migrate legacy v1 single-pool storage
+    const rawLegacy = localStorage.getItem(STORAGE_KEY_LOCAL_LEGACY);
+    if (rawLegacy) {
+      const parsed = JSON.parse(rawLegacy) as {
+        title?: string;
+        mode?: DrawMode;
+        probabilityMode?: DrawPool['probabilityMode'];
+        removeAfterDraw?: boolean;
+        options?: DrawOption[];
+        currentRotation?: number;
+        history?: Array<Partial<DrawHistoryItem>>;
+      };
+      if (Array.isArray(parsed.options) && parsed.options.length > 0) {
+        const poolId = 'pool_1';
+        const poolTitle = parsed.title || '今天吃什么？';
+        const migratedPool: DrawPool = {
+          id: poolId,
+          title: poolTitle,
           mode: parsed.mode === 'lots' ? 'lots' : 'wheel',
           probabilityMode: parsed.probabilityMode === 'manual' ? 'manual' : 'equal',
           removeAfterDraw: Boolean(parsed.removeAfterDraw),
+          options: parsed.options,
+          currentRotation:
+            typeof parsed.currentRotation === 'number' ? parsed.currentRotation : 0,
+          activeDraw: null,
+        };
+        const history: DrawHistoryItem[] = Array.isArray(parsed.history)
+          ? parsed.history.slice(0, 160).map((h) => ({
+              drawId: h.drawId || crypto.randomUUID(),
+              poolId: h.poolId || poolId,
+              poolTitle: h.poolTitle || poolTitle,
+              mode: h.mode === 'lots' ? 'lots' : 'wheel',
+              winnerId: h.winnerId || '',
+              winnerLabel: h.winnerLabel || '',
+              winnerColor: h.winnerColor || '#f59e0b',
+              probability: typeof h.probability === 'number' ? h.probability : 0,
+              triggeredByName: h.triggeredByName || self.name,
+              timestamp: typeof h.timestamp === 'number' ? h.timestamp : Date.now(),
+            }))
+          : [];
+
+        return {
+          roomId: '',
           permission: 'everyone',
           hostId: self.clientId,
-          options: parsed.options,
-          currentRotation: typeof parsed.currentRotation === 'number' ? parsed.currentRotation : 0,
-          activeDraw: null,
-          history: Array.isArray(parsed.history) ? parsed.history.slice(0, 80) : [],
-          members: [
-            {
-              id: self.clientId,
-              name: self.name,
-              avatarColor: '#f59e0b',
-              isHost: true,
-              joinedAt: Date.now(),
-            },
-          ],
+          pools: [migratedPool],
+          history,
+          members: [selfMember],
           updatedAt: Date.now(),
         };
       }
     }
   } catch {
-    // ignore
+    // ignore storage errors
   }
 
   return {
     roomId: '',
-    title: '今天吃什么？',
-    mode: 'wheel',
-    probabilityMode: 'equal',
-    removeAfterDraw: false,
     permission: 'everyone',
     hostId: self.clientId,
-    options: createDefaultOptions(),
-    currentRotation: 0,
-    activeDraw: null,
+    pools: [createDrawPool({ id: 'pool_1', mode: 'wheel', presetIndex: 0 })],
     history: [],
-    members: [
-      {
-        id: self.clientId,
-        name: self.name,
-        avatarColor: '#f59e0b',
-        isHost: true,
-        joinedAt: Date.now(),
-      },
-    ],
+    members: [selfMember],
     updatedAt: Date.now(),
   };
 }
@@ -127,6 +190,13 @@ function setRoomIdInUrl(roomId: string | null): void {
   window.history.replaceState({}, '', url.toString());
 }
 
+export interface AddPoolParams {
+  mode: DrawMode;
+  title?: string;
+  presetId?: string;
+  duplicateFromPoolId?: string;
+}
+
 export interface UseDrawRoomResult {
   state: RoomState;
   selfId: string;
@@ -143,11 +213,15 @@ export interface UseDrawRoomResult {
   createRoom: () => Promise<string | null>;
   joinRoom: (code: string) => void;
   leaveRoom: () => void;
-  updateConfig: (patch: ConfigPatch) => void;
-  triggerDraw: () => void;
-  clearHistory: () => void;
-  restoreAllOptions: () => void;
-  disableOption: (optionId: string) => void;
+  updatePermission: (permission: RoomPermission) => void;
+  updatePool: (poolId: string, patch: PoolConfigPatch) => void;
+  addPool: (params: AddPoolParams) => string | null;
+  removePool: (poolId: string) => void;
+  triggerDraw: (poolId: string) => void;
+  triggerDrawAll: () => void;
+  clearHistory: (poolId?: string) => void;
+  restoreAllOptions: (poolId: string) => void;
+  disableOption: (poolId: string, optionId: string) => void;
 }
 
 export function useDrawRoom(): UseDrawRoomResult {
@@ -164,7 +238,7 @@ export function useDrawRoom(): UseDrawRoomResult {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const pingTimerRef = useRef<number | null>(null);
-  const localDisableTimerRef = useRef<number | null>(null);
+  const localDisableTimersRef = useRef<Map<string, number>>(new Map());
   const stateRef = useRef<RoomState>(state);
   const identityRef = useRef<StoredIdentity>(identity);
 
@@ -183,17 +257,31 @@ export function useDrawRoom(): UseDrawRoomResult {
     return () => window.clearTimeout(t);
   }, [toastError]);
 
+  // Clear local timers on unmount
+  useEffect(() => {
+    const timers = localDisableTimersRef.current;
+    return () => {
+      for (const id of timers.values()) {
+        window.clearTimeout(id);
+      }
+      timers.clear();
+    };
+  }, []);
+
   // Persist local solo state to localStorage
   useEffect(() => {
     if (roomId) return;
     try {
       const persist = {
-        title: state.title,
-        mode: state.mode,
-        probabilityMode: state.probabilityMode,
-        removeAfterDraw: state.removeAfterDraw,
-        options: state.options,
-        currentRotation: state.currentRotation,
+        pools: state.pools.map((p) => ({
+          id: p.id,
+          title: p.title,
+          mode: p.mode,
+          probabilityMode: p.probabilityMode,
+          removeAfterDraw: p.removeAfterDraw,
+          options: p.options,
+          currentRotation: p.currentRotation,
+        })),
         history: state.history,
       };
       localStorage.setItem(STORAGE_KEY_LOCAL, JSON.stringify(persist));
@@ -257,7 +345,6 @@ export function useDrawRoom(): UseDrawRoomResult {
         }
         attempt = 0;
         setStatus('connected');
-        // Initial ping to calibrate RTT and server clock offset
         ws.send(JSON.stringify({ type: 'ping', clientTime: Date.now() } satisfies ClientMessage));
         pingTimerRef.current = window.setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
@@ -284,12 +371,16 @@ export function useDrawRoom(): UseDrawRoomResult {
             break;
           }
           case 'state_sync': {
-            setClockOffsetMs((prev) => Math.round(prev * 0.7 + (msg.serverTime - Date.now()) * 0.3));
+            setClockOffsetMs((prev) =>
+              Math.round(prev * 0.7 + (msg.serverTime - Date.now()) * 0.3),
+            );
             setState(msg.state);
             break;
           }
           case 'draw_started': {
-            setClockOffsetMs((prev) => Math.round(prev * 0.5 + (msg.serverTime - Date.now()) * 0.5));
+            setClockOffsetMs((prev) =>
+              Math.round(prev * 0.5 + (msg.serverTime - Date.now()) * 0.5),
+            );
             setState(msg.state);
             break;
           }
@@ -373,13 +464,17 @@ export function useDrawRoom(): UseDrawRoomResult {
   const createRoom = useCallback(async (): Promise<string | null> => {
     try {
       const current = stateRef.current;
-      const seed: ConfigPatch = {
-        title: current.title,
-        mode: current.mode,
-        probabilityMode: current.probabilityMode,
-        removeAfterDraw: current.removeAfterDraw,
+      const seed: RoomInitPayload = {
         permission: 'everyone',
-        options: current.options,
+        pools: current.pools.map((p) => ({
+          id: p.id,
+          title: p.title,
+          mode: p.mode,
+          probabilityMode: p.probabilityMode,
+          removeAfterDraw: p.removeAfterDraw,
+          options: p.options,
+          currentRotation: p.currentRotation,
+        })),
       };
       const res = await fetch('/api/rooms', {
         method: 'POST',
@@ -413,57 +508,262 @@ export function useDrawRoom(): UseDrawRoomResult {
   );
 
   const leaveRoom = useCallback(() => {
-    if (localDisableTimerRef.current !== null) {
-      window.clearTimeout(localDisableTimerRef.current);
-      localDisableTimerRef.current = null;
+    for (const timerId of localDisableTimersRef.current.values()) {
+      window.clearTimeout(timerId);
     }
+    localDisableTimersRef.current.clear();
     setRoomIdInUrl(null);
     setRoomId(null);
     setState(createInitialLocalState(identityRef.current));
   }, []);
 
-  const updateConfig = useCallback(
-    (patch: ConfigPatch) => {
+  const updatePermission = useCallback(
+    (permission: RoomPermission) => {
       if (roomId) {
-        // Optimistic update for snappy UI while server validates & broadcasts
-        setState((prev) => ({
-          ...prev,
-          ...(patch.title !== undefined ? { title: patch.title } : {}),
-          ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
-          ...(patch.probabilityMode !== undefined
-            ? { probabilityMode: patch.probabilityMode }
-            : {}),
-          ...(patch.removeAfterDraw !== undefined
-            ? { removeAfterDraw: patch.removeAfterDraw }
-            : {}),
-          ...(patch.permission !== undefined ? { permission: patch.permission } : {}),
-          ...(patch.options !== undefined ? { options: patch.options } : {}),
-        }));
-        sendWs({ type: 'update_config', patch });
+        setState((prev) => ({ ...prev, permission }));
+        sendWs({ type: 'update_permission', permission });
+        return;
+      }
+      setState((prev) => ({ ...prev, permission, updatedAt: Date.now() }));
+    },
+    [roomId, sendWs],
+  );
+
+  const updatePool = useCallback(
+    (poolId: string, patch: PoolConfigPatch) => {
+      const applyLocalPatch = (pools: DrawPool[]): DrawPool[] =>
+        pools.map((p) => {
+          if (p.id !== poolId) return p;
+          const modeChanged = patch.mode !== undefined && patch.mode !== p.mode;
+          const nextActiveDraw =
+            modeChanged &&
+            p.activeDraw &&
+            Date.now() >= p.activeDraw.startedAt + p.activeDraw.durationMs
+              ? null
+              : p.activeDraw;
+          return {
+            ...p,
+            ...(patch.title !== undefined ? { title: patch.title } : {}),
+            ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
+            ...(patch.probabilityMode !== undefined
+              ? { probabilityMode: patch.probabilityMode }
+              : {}),
+            ...(patch.removeAfterDraw !== undefined
+              ? { removeAfterDraw: patch.removeAfterDraw }
+              : {}),
+            ...(patch.options !== undefined ? { options: patch.options } : {}),
+            activeDraw: nextActiveDraw,
+          };
+        });
+
+      setState((prev) => ({
+        ...prev,
+        pools: applyLocalPatch(prev.pools),
+        updatedAt: Date.now(),
+      }));
+
+      if (roomId) {
+        sendWs({ type: 'update_pool', poolId, patch });
+      }
+    },
+    [roomId, sendWs],
+  );
+
+  const addPool = useCallback(
+    (params: AddPoolParams): string | null => {
+      const cur = stateRef.current;
+      if (cur.pools.length >= MAX_POOLS) {
+        showError(`最多同时设置 ${MAX_POOLS} 组转盘或摇签`);
+        return null;
+      }
+
+      if (roomId) {
+        if (
+          !sendWs({
+            type: 'add_pool',
+            mode: params.mode,
+            title: params.title,
+            presetId: params.presetId,
+            duplicateFromPoolId: params.duplicateFromPoolId,
+          })
+        ) {
+          showError('房间连接中，请稍后再试');
+        }
+        return null;
+      }
+
+      let newPool: DrawPool;
+      if (params.duplicateFromPoolId) {
+        const source = cur.pools.find((p) => p.id === params.duplicateFromPoolId);
+        if (source) {
+          newPool = {
+            id: `pool_${crypto.randomUUID().slice(0, 8)}`,
+            title: `${source.title} (副本)`.slice(0, 40),
+            mode: source.mode,
+            probabilityMode: source.probabilityMode,
+            removeAfterDraw: source.removeAfterDraw,
+            options: source.options.map((o, idx) => ({
+              ...o,
+              id: `opt_${idx + 1}_${crypto.randomUUID().slice(0, 6)}`,
+            })),
+            currentRotation: 0,
+            activeDraw: null,
+          };
+        } else {
+          newPool = createDrawPool({
+            mode: params.mode,
+            title: params.title,
+            presetId: params.presetId,
+            presetIndex: cur.pools.length,
+          });
+        }
+      } else {
+        newPool = createDrawPool({
+          mode: params.mode,
+          title: params.title,
+          presetId: params.presetId,
+          presetIndex: cur.pools.length,
+        });
+      }
+
+      setState((prev) => ({
+        ...prev,
+        pools: [...prev.pools, newPool],
+        updatedAt: Date.now(),
+      }));
+      return newPool.id;
+    },
+    [roomId, sendWs, showError],
+  );
+
+  const removePool = useCallback(
+    (poolId: string) => {
+      const cur = stateRef.current;
+      if (cur.pools.length <= 1) {
+        showError('至少需要保留一组抽签');
+        return;
+      }
+
+      const existingTimer = localDisableTimersRef.current.get(poolId);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        localDisableTimersRef.current.delete(poolId);
+      }
+
+      if (roomId) {
+        sendWs({ type: 'remove_pool', poolId });
         return;
       }
 
       setState((prev) => ({
         ...prev,
-        ...(patch.title !== undefined ? { title: patch.title } : {}),
-        ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
-        ...(patch.probabilityMode !== undefined
-          ? { probabilityMode: patch.probabilityMode }
-          : {}),
-        ...(patch.removeAfterDraw !== undefined
-          ? { removeAfterDraw: patch.removeAfterDraw }
-          : {}),
-        ...(patch.permission !== undefined ? { permission: patch.permission } : {}),
-        ...(patch.options !== undefined ? { options: patch.options } : {}),
+        pools: prev.pools.filter((p) => p.id !== poolId),
         updatedAt: Date.now(),
       }));
     },
-    [roomId, sendWs],
+    [roomId, sendWs, showError],
   );
 
-  const triggerDraw = useCallback(() => {
+  const scheduleLocalDisable = useCallback((poolId: string, optionId: string, delayMs: number) => {
+    const existing = localDisableTimersRef.current.get(poolId);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+    }
+    const timer = window.setTimeout(() => {
+      localDisableTimersRef.current.delete(poolId);
+      setState((prev) => ({
+        ...prev,
+        pools: prev.pools.map((p) =>
+          p.id === poolId
+            ? {
+                ...p,
+                options: p.options.map((o: DrawOption) =>
+                  o.id === optionId ? { ...o, enabled: false } : o,
+                ),
+              }
+            : p,
+        ),
+      }));
+    }, delayMs);
+    localDisableTimersRef.current.set(poolId, timer);
+  }, []);
+
+  const triggerDraw = useCallback(
+    (poolId: string) => {
+      if (roomId) {
+        if (!sendWs({ type: 'trigger_draw', poolId })) {
+          showError('房间连接中，请稍后再试');
+        }
+        return;
+      }
+
+      const cur = stateRef.current;
+      const pool = cur.pools.find((p) => p.id === poolId);
+      if (!pool) return;
+
+      const now = Date.now();
+      if (
+        pool.activeDraw &&
+        now < pool.activeDraw.startedAt + pool.activeDraw.durationMs - 200
+      ) {
+        return;
+      }
+
+      const draw: ActiveDraw | null = createDrawPlan({
+        poolId: pool.id,
+        poolTitle: pool.title,
+        mode: pool.mode,
+        options: pool.options,
+        probabilityMode: pool.probabilityMode,
+        currentRotation: pool.currentRotation,
+        triggeredById: identityRef.current.clientId,
+        triggeredByName: identityRef.current.name,
+        now,
+      });
+
+      if (!draw) {
+        showError(`「${pool.title}」请至少保留一个有效签项后再开始抽签`);
+        return;
+      }
+
+      const historyEntry: DrawHistoryItem = {
+        drawId: draw.drawId,
+        poolId: draw.poolId,
+        poolTitle: draw.poolTitle,
+        mode: draw.mode,
+        winnerId: draw.winnerId,
+        winnerLabel: draw.winnerLabel,
+        winnerColor: draw.winnerColor,
+        probability: draw.winnerProbability,
+        triggeredByName: draw.triggeredByName,
+        timestamp: draw.startedAt + draw.durationMs,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        pools: prev.pools.map((p) =>
+          p.id === poolId
+            ? {
+                ...p,
+                currentRotation: draw.wheel ? draw.wheel.finalRotation : p.currentRotation,
+                activeDraw: draw,
+              }
+            : p,
+        ),
+        history: [historyEntry, ...prev.history].slice(0, 160),
+        updatedAt: now,
+      }));
+
+      if (pool.removeAfterDraw) {
+        scheduleLocalDisable(pool.id, draw.winnerId, draw.durationMs + 450);
+      }
+    },
+    [roomId, sendWs, showError, scheduleLocalDisable],
+  );
+
+  const triggerDrawAll = useCallback(() => {
     if (roomId) {
-      if (!sendWs({ type: 'trigger_draw' })) {
+      if (!sendWs({ type: 'trigger_draw_all' })) {
         showError('房间连接中，请稍后再试');
       }
       return;
@@ -471,92 +771,135 @@ export function useDrawRoom(): UseDrawRoomResult {
 
     const cur = stateRef.current;
     const now = Date.now();
-    if (
-      cur.activeDraw &&
-      now < cur.activeDraw.startedAt + cur.activeDraw.durationMs - 200
-    ) {
-      return;
+    const batchId = cur.pools.length > 1 ? crypto.randomUUID() : undefined;
+    const drawMap = new Map<string, ActiveDraw>();
+    const historyEntries: DrawHistoryItem[] = [];
+    let hasBusy = false;
+
+    for (const pool of cur.pools) {
+      if (
+        pool.activeDraw &&
+        now < pool.activeDraw.startedAt + pool.activeDraw.durationMs - 200
+      ) {
+        hasBusy = true;
+        continue;
+      }
+
+      const draw = createDrawPlan({
+        poolId: pool.id,
+        poolTitle: pool.title,
+        batchId,
+        mode: pool.mode,
+        options: pool.options,
+        probabilityMode: pool.probabilityMode,
+        currentRotation: pool.currentRotation,
+        triggeredById: identityRef.current.clientId,
+        triggeredByName: identityRef.current.name,
+        now,
+      });
+
+      if (!draw) continue;
+      drawMap.set(pool.id, draw);
+      historyEntries.push({
+        drawId: draw.drawId,
+        ...(batchId ? { batchId } : {}),
+        poolId: draw.poolId,
+        poolTitle: draw.poolTitle,
+        mode: draw.mode,
+        winnerId: draw.winnerId,
+        winnerLabel: draw.winnerLabel,
+        winnerColor: draw.winnerColor,
+        probability: draw.winnerProbability,
+        triggeredByName: draw.triggeredByName,
+        timestamp: draw.startedAt + draw.durationMs,
+      });
+
+      if (pool.removeAfterDraw) {
+        scheduleLocalDisable(pool.id, draw.winnerId, draw.durationMs + 450);
+      }
     }
 
-    const draw: ActiveDraw | null = createDrawPlan({
-      mode: cur.mode,
-      options: cur.options,
-      probabilityMode: cur.probabilityMode,
-      currentRotation: cur.currentRotation,
-      triggeredById: identityRef.current.clientId,
-      triggeredByName: identityRef.current.name,
-      now,
-    });
-
-    if (!draw) {
-      showError('请至少保留一个有效签项后再开始抽签');
+    if (drawMap.size === 0) {
+      showError(
+        hasBusy
+          ? '当前所有转盘与摇签均正在开奖中'
+          : '请至少保留一个包含有效签项的转盘或摇签',
+      );
       return;
     }
-
-    const historyEntry: DrawHistoryItem = {
-      drawId: draw.drawId,
-      mode: draw.mode,
-      winnerId: draw.winnerId,
-      winnerLabel: draw.winnerLabel,
-      winnerColor: draw.winnerColor,
-      probability: draw.winnerProbability,
-      triggeredByName: draw.triggeredByName,
-      timestamp: draw.startedAt + draw.durationMs,
-    };
 
     setState((prev) => ({
       ...prev,
-      currentRotation: draw.wheel ? draw.wheel.finalRotation : prev.currentRotation,
-      activeDraw: draw,
-      history: [historyEntry, ...prev.history].slice(0, 80),
+      pools: prev.pools.map((p) => {
+        const draw = drawMap.get(p.id);
+        if (!draw) return p;
+        return {
+          ...p,
+          currentRotation: draw.wheel ? draw.wheel.finalRotation : p.currentRotation,
+          activeDraw: draw,
+        };
+      }),
+      history: [...historyEntries.reverse(), ...prev.history].slice(0, 160),
       updatedAt: now,
     }));
+  }, [roomId, sendWs, showError, scheduleLocalDisable]);
 
-    if (cur.removeAfterDraw) {
-      if (localDisableTimerRef.current !== null) {
-        window.clearTimeout(localDisableTimerRef.current);
-      }
-      localDisableTimerRef.current = window.setTimeout(() => {
-        setState((prev) => ({
-          ...prev,
-          options: prev.options.map((o: DrawOption) =>
-            o.id === draw.winnerId ? { ...o, enabled: false } : o,
-          ),
-        }));
-      }, draw.durationMs + 450);
-    }
-  }, [roomId, sendWs, showError]);
-
-  const clearHistory = useCallback(() => {
-    if (roomId) {
-      sendWs({ type: 'clear_history' });
-      return;
-    }
-    setState((prev) => ({ ...prev, history: [], updatedAt: Date.now() }));
-  }, [roomId, sendWs]);
-
-  const restoreAllOptions = useCallback(() => {
-    if (roomId) {
-      sendWs({ type: 'restore_all_options' });
-      return;
-    }
-    setState((prev) => ({
-      ...prev,
-      options: prev.options.map((o) => ({ ...o, enabled: true })),
-      updatedAt: Date.now(),
-    }));
-  }, [roomId, sendWs]);
-
-  const disableOption = useCallback(
-    (optionId: string) => {
+  const clearHistory = useCallback(
+    (poolId?: string) => {
       if (roomId) {
-        sendWs({ type: 'disable_option', optionId });
+        sendWs({ type: 'clear_history', poolId });
         return;
       }
       setState((prev) => ({
         ...prev,
-        options: prev.options.map((o) =>
-          o.id === optionId ? { ...o, enabled: false } : o,
+        history: poolId ? prev.history.filter((h) => h.poolId !== poolId) : [],
+        updatedAt: Date.now(),
+      }));
+    },
+    [roomId, sendWs],
+  );
+
+  const restoreAllOptions = useCallback(
+    (poolId: string) => {
+      const existing = localDisableTimersRef.current.get(poolId);
+      if (existing !== undefined) {
+        window.clearTimeout(existing);
+        localDisableTimersRef.current.delete(poolId);
+      }
+      if (roomId) {
+        sendWs({ type: 'restore_all_options', poolId });
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        pools: prev.pools.map((p) =>
+          p.id === poolId
+            ? { ...p, options: p.options.map((o) => ({ ...o, enabled: true })) }
+            : p,
+        ),
+        updatedAt: Date.now(),
+      }));
+    },
+    [roomId, sendWs],
+  );
+
+  const disableOption = useCallback(
+    (poolId: string, optionId: string) => {
+      if (roomId) {
+        sendWs({ type: 'disable_option', poolId, optionId });
+        return;
+      }
+      setState((prev) => ({
+        ...prev,
+        pools: prev.pools.map((p) =>
+          p.id === poolId
+            ? {
+                ...p,
+                options: p.options.map((o) =>
+                  o.id === optionId ? { ...o, enabled: false } : o,
+                ),
+              }
+            : p,
         ),
         updatedAt: Date.now(),
       }));
@@ -591,8 +934,12 @@ export function useDrawRoom(): UseDrawRoomResult {
     createRoom,
     joinRoom,
     leaveRoom,
-    updateConfig,
+    updatePermission,
+    updatePool,
+    addPool,
+    removePool,
     triggerDraw,
+    triggerDrawAll,
     clearHistory,
     restoreAllOptions,
     disableOption,

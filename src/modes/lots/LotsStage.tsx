@@ -20,6 +20,9 @@ interface LotsStageProps {
   onTriggerDraw: () => void;
   onDrawComplete: (draw: ActiveDraw) => void;
   holdFrozenSlices: boolean;
+  compact?: boolean;
+  enableSpaceShortcut?: boolean;
+  onCelebrate?: (originX: number, originY: number, color: string) => void;
 }
 
 interface DeviceMotionEventWithPermission {
@@ -36,13 +39,18 @@ export function LotsStage({
   onTriggerDraw,
   onDrawComplete,
   holdFrozenSlices,
+  compact = false,
+  enableSpaceShortcut,
+  onCelebrate,
 }: LotsStageProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fxRef = useRef<CelebrationFX | null>(null);
+  const onCelebrateRef = useRef(onCelebrate);
+  onCelebrateRef.current = onCelebrate;
 
-  const [canvasSize, setCanvasSize] = useState(500);
+  const [canvasSize, setCanvasSize] = useState(compact ? 290 : 500);
   const [phase, setPhase] = useState<LotsPhase>('idle');
   const [motionSupported, setMotionSupported] = useState(false);
   const [shakeSensorOn, setShakeSensorOn] = useState(false);
@@ -63,6 +71,8 @@ export function LotsStage({
 
   clockOffsetRef.current = clockOffsetMs;
 
+  const shouldBindSpace = enableSpaceShortcut ?? !compact;
+
   useEffect(() => {
     if (phase === 'idle' && !holdFrozenSlices) {
       frozenSlicesRef.current = liveSlices;
@@ -76,8 +86,9 @@ export function LotsStage({
     }
   }, []);
 
-  // Attach fullscreen CelebrationFX canvas
+  // Attach standalone fullscreen CelebrationFX canvas only when parent didn't pass shared onCelebrate
   useEffect(() => {
+    if (onCelebrate) return;
     const fx = new CelebrationFX();
     fxRef.current = fx;
     fx.attach(fxCanvasRef.current);
@@ -88,22 +99,24 @@ export function LotsStage({
       fx.destroy();
       fxRef.current = null;
     };
-  }, []);
+  }, [onCelebrate]);
 
   // Responsive canvas sizing
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    const minSize = compact ? 200 : 290;
+    const maxSize = compact ? 330 : 540;
     const updateSize = () => {
       const rect = el.getBoundingClientRect();
-      const target = Math.max(290, Math.min(540, Math.floor(rect.width)));
+      const target = Math.max(minSize, Math.min(maxSize, Math.floor(rect.width)));
       setCanvasSize(target);
     };
     updateSize();
     const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [compact]);
 
   // Track incoming lots draw
   useEffect(() => {
@@ -146,6 +159,7 @@ export function LotsStage({
 
   // Spacebar quick-shake shortcut
   useEffect(() => {
+    if (!shouldBindSpace) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.code !== 'Space' || e.repeat) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -156,7 +170,7 @@ export function LotsStage({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [canOperate, isBusy, liveSlices.length, handleTrigger]);
+  }, [shouldBindSpace, canOperate, isBusy, liveSlices.length, handleTrigger]);
 
   // Phone Shake-to-Draw ("手机摇一摇") listener
   useEffect(() => {
@@ -167,7 +181,6 @@ export function LotsStage({
       const acc = e.accelerationIncludingGravity ?? e.acceleration;
       if (!acc) return;
       const mag = Math.hypot(acc.x ?? 0, acc.y ?? 0, acc.z ?? 0);
-      // Gravity is ~9.8; vigorous shake exceeds ~21 m/s^2
       if (mag > 21.5) {
         const now = Date.now();
         if (now - lastShakeTrigger > 1800) {
@@ -181,7 +194,8 @@ export function LotsStage({
     return () => window.removeEventListener('devicemotion', onMotion);
   }, [shakeSensorOn, handleTrigger]);
 
-  const toggleShakeSensor = async () => {
+  const toggleShakeSensor = async (e: React.MouseEvent) => {
+    e.stopPropagation();
     if (shakeSensorOn) {
       setShakeSensorOn(false);
       return;
@@ -253,7 +267,6 @@ export function LotsStage({
             ejectedDrawIdRef.current = draw.drawId;
             soundEngine.playStickEject();
 
-            // Ejection burst sparks from mouth
             for (let k = 0; k < 28; k++) {
               sparksRef.current.push({
                 x: canvasSize * 0.5 + (Math.random() - 0.5) * canvasSize * 0.16,
@@ -276,13 +289,15 @@ export function LotsStage({
             soundEngine.playWin();
 
             const canvasEl = canvasRef.current;
-            if (canvasEl && fxRef.current) {
+            if (canvasEl) {
               const rect = canvasEl.getBoundingClientRect();
-              fxRef.current.burst(
-                rect.left + rect.width * 0.5,
-                rect.top + rect.height * 0.26,
-                draw.winnerColor,
-              );
+              const ox = rect.left + rect.width * 0.5;
+              const oy = rect.top + rect.height * 0.26;
+              if (onCelebrateRef.current) {
+                onCelebrateRef.current(ox, oy, draw.winnerColor);
+              } else if (fxRef.current) {
+                fxRef.current.burst(ox, oy, draw.winnerColor);
+              }
             }
 
             onDrawComplete(draw);
@@ -360,31 +375,39 @@ export function LotsStage({
   }, [canvasSize, onDrawComplete]);
 
   const statusText = useMemo(() => {
-    if (liveSlices.length === 0) return '请先添加至少一个签项';
-    if (phase === 'shaking') return '灵签剧烈摇动，天机汇聚中...';
-    if (phase === 'ejecting') return '金光破筒，灵签升空！';
+    if (liveSlices.length === 0) return '请先添加签项';
+    if (phase === 'shaking') return compact ? '灵签摇动中...' : '灵签剧烈摇动，天机汇聚中...';
+    if (phase === 'ejecting') return compact ? '灵签升空！' : '金光破筒，灵签升空！';
     if (phase === 'revealed' && activeDraw?.mode === 'lots') {
       return `${activeDraw.lots?.fortuneSeal ?? '天选灵签'} · ${activeDraw.winnerLabel}`;
     }
-    return `签筒已装入 ${liveSlices.length} 支灵签 · 点击签筒摇签`;
-  }, [liveSlices.length, phase, activeDraw]);
+    return compact
+      ? `${liveSlices.length} 支灵签 · 点击摇签`
+      : `签筒已装入 ${liveSlices.length} 支灵签 · 点击签筒摇签`;
+  }, [liveSlices.length, phase, activeDraw, compact]);
 
   return (
     <div className="relative flex flex-col items-center justify-center w-full select-none">
-      {/* Fullscreen celebration confetti & shockwave overlay */}
-      <canvas
-        ref={fxCanvasRef}
-        className="pointer-events-none fixed inset-0 z-50"
-      />
+      {/* Standalone celebration overlay when parent didn't pass shared onCelebrate */}
+      {!onCelebrate && (
+        <canvas
+          ref={fxCanvasRef}
+          className="pointer-events-none fixed inset-0 z-50"
+        />
+      )}
 
       {/* Title & Status Pill */}
-      <div className="mb-2 flex flex-col items-center gap-2 text-center">
-        <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-white to-rose-300 drop-shadow">
-          {title}
-        </h2>
+      <div className={`${compact ? 'mb-1' : 'mb-2'} flex flex-col items-center gap-1.5 text-center`}>
+        {!compact && (
+          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-white to-rose-300 drop-shadow">
+            {title}
+          </h2>
+        )}
 
         <div
-          className={`inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-xs sm:text-sm font-semibold backdrop-blur-md transition-all duration-200 ${
+          className={`inline-flex items-center gap-2 rounded-full border backdrop-blur-md transition-all duration-200 ${
+            compact ? 'px-3 py-1 text-xs' : 'px-4 py-1.5 text-xs sm:text-sm'
+          } font-semibold ${
             phase === 'revealed'
               ? 'border-amber-300/70 bg-amber-500/20 text-amber-100 shadow-[0_0_24px_rgba(251,191,36,0.45)] scale-105'
               : isBusy
@@ -393,7 +416,7 @@ export function LotsStage({
           }`}
         >
           <span
-            className={`h-2.5 w-2.5 rounded-full ${isBusy ? 'animate-ping' : ''}`}
+            className={`h-2.5 w-2.5 shrink-0 rounded-full ${isBusy ? 'animate-ping' : ''}`}
             style={{
               backgroundColor:
                 phase === 'revealed' && activeDraw?.mode === 'lots'
@@ -402,17 +425,24 @@ export function LotsStage({
               boxShadow: '0 0 10px #fbbf24',
             }}
           />
-          <span className="max-w-[260px] truncate">{statusText}</span>
+          <span className={`${compact ? 'max-w-[180px]' : 'max-w-[260px]'} truncate`}>
+            {statusText}
+          </span>
         </div>
       </div>
 
       {/* Main High-DPI Fortune Tube Canvas */}
       <div
         ref={containerRef}
-        className="relative flex items-center justify-center w-full max-w-[540px]"
+        className={`relative flex items-center justify-center w-full ${
+          compact ? 'max-w-[330px]' : 'max-w-[540px]'
+        }`}
       >
         <div
-          onClick={handleTrigger}
+          onClick={(e) => {
+            e.stopPropagation();
+            handleTrigger();
+          }}
           role="button"
           tabIndex={0}
           onKeyDown={(e) => {
@@ -429,7 +459,7 @@ export function LotsStage({
               ? '当前房间仅限房主摇签'
               : isBusy
                 ? '摇签进行中...'
-                : '点击签筒或按空格键摇签'
+                : '点击签筒开始摇签'
           }
         >
           <canvas
@@ -441,34 +471,43 @@ export function LotsStage({
       </div>
 
       {/* Bottom Launch CTA + Mobile Shake-to-Draw Toggle */}
-      <div className="mt-1 flex flex-wrap items-center justify-center gap-3">
+      <div className={`${compact ? 'mt-1.5' : 'mt-1'} flex flex-wrap items-center justify-center gap-2.5`}>
         <button
           type="button"
-          onClick={handleTrigger}
+          onClick={(e) => {
+            e.stopPropagation();
+            handleTrigger();
+          }}
           disabled={!canOperate || isBusy || liveSlices.length === 0}
-          className={`relative overflow-hidden rounded-2xl px-8 py-3 text-base font-bold tracking-wide transition-all duration-200 ${
+          className={`relative overflow-hidden font-bold tracking-wide transition-all duration-200 ${
+            compact ? 'rounded-xl px-4 py-1.5 text-xs' : 'rounded-2xl px-8 py-3 text-base'
+          } ${
             !canOperate || isBusy || liveSlices.length === 0
               ? 'bg-slate-800/70 text-slate-400 border border-white/10 cursor-not-allowed'
-              : 'bg-gradient-to-r from-rose-500 via-amber-500 to-yellow-400 text-slate-950 shadow-[0_10px_35px_rgba(244,63,94,0.45)] hover:shadow-[0_12px_42px_rgba(251,191,36,0.65)] hover:-translate-y-0.5 active:translate-y-0 cursor-pointer'
+              : 'bg-gradient-to-r from-rose-500 via-amber-500 to-yellow-400 text-slate-950 shadow-[0_8px_28px_rgba(244,63,94,0.4)] hover:shadow-[0_12px_36px_rgba(251,191,36,0.6)] hover:-translate-y-0.5 active:translate-y-0 cursor-pointer'
           }`}
         >
-          <span className="relative z-10 flex items-center gap-2">
+          <span className="relative z-10 flex items-center gap-1.5">
             {!canOperate ? (
-              <Lock className="w-4 h-4" />
+              <Lock className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
             ) : (
-              <Sparkles className={`w-4 h-4 ${isBusy ? 'animate-spin' : ''}`} />
+              <Sparkles
+                className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} ${isBusy ? 'animate-spin' : ''}`}
+              />
             )}
             {phase === 'shaking'
-              ? '正在摇动灵签...'
+              ? '摇动中...'
               : phase === 'ejecting'
-                ? '灵签飞出揭晓...'
+                ? '飞签揭晓...'
                 : !canOperate
-                  ? '等待房主摇签'
-                  : '摇动灵签'}
+                  ? '等待房主'
+                  : compact
+                    ? '单独摇签'
+                    : '摇动灵签'}
           </span>
         </button>
 
-        {motionSupported && canOperate && (
+        {!compact && motionSupported && canOperate && (
           <button
             type="button"
             onClick={toggleShakeSensor}
@@ -488,7 +527,7 @@ export function LotsStage({
           </button>
         )}
 
-        {canOperate && !isBusy && liveSlices.length > 0 && (
+        {shouldBindSpace && canOperate && !isBusy && liveSlices.length > 0 && (
           <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-slate-400">
             按
             <kbd className="rounded-md border border-white/15 bg-white/5 px-2 py-0.5 font-mono text-[11px] text-slate-300">

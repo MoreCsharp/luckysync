@@ -1,6 +1,7 @@
-import type { ActiveDraw, DrawMode, DrawOption, ProbabilityMode } from './types';
+import type { ActiveDraw, DrawMode, DrawOption, DrawPool, ProbabilityMode } from './types';
 
 export const TWO_PI = Math.PI * 2;
+export const MAX_POOLS = 8;
 
 /**
  * Curated vibrant jewel/neon palette for wheel slices.
@@ -141,6 +142,9 @@ export function getFortuneSeal(probability: number): string {
  * (used on server DO in multiplayer mode, or locally in solo mode).
  */
 export function createDrawPlan(params: {
+  poolId: string;
+  poolTitle: string;
+  batchId?: string;
   mode: DrawMode;
   options: DrawOption[];
   probabilityMode: ProbabilityMode;
@@ -177,6 +181,9 @@ export function createDrawPlan(params: {
 
     return {
       drawId: crypto.randomUUID(),
+      ...(params.batchId ? { batchId: params.batchId } : {}),
+      poolId: params.poolId,
+      poolTitle: params.poolTitle,
       mode: 'lots',
       winnerId: winningSlice.option.id,
       winnerLabel: winningSlice.option.label,
@@ -215,6 +222,9 @@ export function createDrawPlan(params: {
 
   return {
     drawId: crypto.randomUUID(),
+    ...(params.batchId ? { batchId: params.batchId } : {}),
+    poolId: params.poolId,
+    poolTitle: params.poolTitle,
     mode: 'wheel',
     winnerId: winningSlice.option.id,
     winnerLabel: winningSlice.option.label,
@@ -237,6 +247,9 @@ export function createDrawPlan(params: {
  * Convenience alias for wheel-specific callers.
  */
 export function createWheelDrawPlan(params: {
+  poolId: string;
+  poolTitle: string;
+  batchId?: string;
   options: DrawOption[];
   probabilityMode: ProbabilityMode;
   currentRotation: number;
@@ -319,6 +332,16 @@ export const PRESET_TEMPLATES: PresetTemplate[] = [
   },
 ];
 
+export function createOptionsFromPreset(preset: PresetTemplate): DrawOption[] {
+  return preset.items.map((item, idx) => ({
+    id: `opt_${idx + 1}_${crypto.randomUUID().slice(0, 6)}`,
+    label: item.label,
+    weight: item.weight ?? 10,
+    color: pickSliceColor(idx),
+    enabled: true,
+  }));
+}
+
 export function createDefaultOptions(): DrawOption[] {
   const preset = PRESET_TEMPLATES[0];
   return preset.items.map((item, idx) => ({
@@ -328,4 +351,39 @@ export function createDefaultOptions(): DrawOption[] {
     color: pickSliceColor(idx),
     enabled: true,
   }));
+}
+
+export function createDrawPool(params?: {
+  id?: string;
+  mode?: DrawMode;
+  title?: string;
+  presetId?: string;
+  presetIndex?: number;
+}): DrawPool {
+  const mode: DrawMode = params?.mode === 'lots' ? 'lots' : 'wheel';
+  let preset: PresetTemplate | undefined;
+  if (params?.presetId) {
+    preset = PRESET_TEMPLATES.find((p) => p.id === params.presetId);
+  }
+  if (!preset) {
+    const idx =
+      typeof params?.presetIndex === 'number'
+        ? ((params.presetIndex % PRESET_TEMPLATES.length) + PRESET_TEMPLATES.length) %
+          PRESET_TEMPLATES.length
+        : mode === 'lots'
+          ? 2
+          : 0;
+    preset = PRESET_TEMPLATES[idx];
+  }
+
+  return {
+    id: params?.id || `pool_${crypto.randomUUID().slice(0, 8)}`,
+    title: params?.title?.trim() || preset.title,
+    mode,
+    probabilityMode: preset.probabilityMode,
+    removeAfterDraw: false,
+    options: createOptionsFromPreset(preset),
+    currentRotation: 0,
+    activeDraw: null,
+  };
 }

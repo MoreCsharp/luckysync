@@ -23,6 +23,9 @@ interface WheelStageProps {
   onTriggerDraw: () => void;
   onSpinComplete: (draw: ActiveDraw) => void;
   holdFrozenSlices: boolean;
+  compact?: boolean;
+  enableSpaceShortcut?: boolean;
+  onCelebrate?: (originX: number, originY: number, color: string) => void;
 }
 
 export function WheelStage({
@@ -36,13 +39,18 @@ export function WheelStage({
   onTriggerDraw,
   onSpinComplete,
   holdFrozenSlices,
+  compact = false,
+  enableSpaceShortcut,
+  onCelebrate,
 }: WheelStageProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const wheelCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fxRef = useRef<CelebrationFX | null>(null);
+  const onCelebrateRef = useRef(onCelebrate);
+  onCelebrateRef.current = onCelebrate;
 
-  const [canvasSize, setCanvasSize] = useState(500);
+  const [canvasSize, setCanvasSize] = useState(compact ? 290 : 500);
   const [isSpinning, setIsSpinning] = useState(false);
   const [isCelebrating, setIsCelebrating] = useState(false);
   const [liveSlice, setLiveSlice] = useState<ComputedSlice | null>(null);
@@ -70,6 +78,8 @@ export function WheelStage({
 
   clockOffsetRef.current = clockOffsetMs;
 
+  const shouldBindSpace = enableSpaceShortcut ?? !compact;
+
   // Update frozen slices when NOT spinning and NOT holding result modal
   useEffect(() => {
     if (!isSpinning && !holdFrozenSlices) {
@@ -79,7 +89,8 @@ export function WheelStage({
 
   // React to incoming activeDraw (from local spin or synced server broadcast)
   useEffect(() => {
-    const wheelDraw = activeDraw && activeDraw.mode === 'wheel' && activeDraw.wheel ? activeDraw : null;
+    const wheelDraw =
+      activeDraw && activeDraw.mode === 'wheel' && activeDraw.wheel ? activeDraw : null;
     activeDrawRef.current = wheelDraw;
     if (!wheelDraw || !wheelDraw.wheel) {
       setIsSpinning(false);
@@ -116,8 +127,9 @@ export function WheelStage({
     }
   }, [currentRotation, isSpinning, activeDraw]);
 
-  // Attach fullscreen CelebrationFX canvas
+  // Attach standalone fullscreen CelebrationFX canvas only when parent didn't supply shared onCelebrate
   useEffect(() => {
+    if (onCelebrate) return;
     const fx = new CelebrationFX();
     fxRef.current = fx;
     fx.attach(fxCanvasRef.current);
@@ -128,25 +140,28 @@ export function WheelStage({
       fx.destroy();
       fxRef.current = null;
     };
-  }, []);
+  }, [onCelebrate]);
 
   // Responsive wheel size via ResizeObserver
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    const minSize = compact ? 200 : 290;
+    const maxSize = compact ? 330 : 560;
     const updateSize = () => {
       const rect = el.getBoundingClientRect();
-      const target = Math.max(290, Math.min(560, Math.floor(rect.width)));
+      const target = Math.max(minSize, Math.min(maxSize, Math.floor(rect.width)));
       setCanvasSize(target);
     };
     updateSize();
     const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [compact]);
 
   // Spacebar quick-spin shortcut (when not typing in an input)
   useEffect(() => {
+    if (!shouldBindSpace) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.code !== 'Space' || e.repeat) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -158,7 +173,7 @@ export function WheelStage({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [canOperate, isSpinning, liveSlices.length, onTriggerDraw]);
+  }, [shouldBindSpace, canOperate, isSpinning, liveSlices.length, onTriggerDraw]);
 
   // Main 60-120fps Canvas animation & physics loop
   useEffect(() => {
@@ -207,13 +222,15 @@ export function WheelStage({
 
             // Fire fullscreen confetti & shockwave from exact center of the wheel!
             const canvasEl = wheelCanvasRef.current;
-            if (canvasEl && fxRef.current) {
+            if (canvasEl) {
               const rect = canvasEl.getBoundingClientRect();
-              fxRef.current.burst(
-                rect.left + rect.width / 2,
-                rect.top + rect.height / 2,
-                draw.winnerColor,
-              );
+              const ox = rect.left + rect.width / 2;
+              const oy = rect.top + rect.height / 2;
+              if (onCelebrateRef.current) {
+                onCelebrateRef.current(ox, oy, draw.winnerColor);
+              } else if (fxRef.current) {
+                fxRef.current.burst(ox, oy, draw.winnerColor);
+              }
             }
 
             onSpinComplete(draw);
@@ -327,30 +344,37 @@ export function WheelStage({
     return () => cancelAnimationFrame(rafId);
   }, [canvasSize, onSpinComplete]);
 
-  const handleSpinClick = () => {
+  const handleSpinClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
     if (!canOperate || isSpinning || liveSlices.length === 0) return;
     soundEngine.unlock();
     onTriggerDraw();
   };
 
-  const orbSize = Math.round(canvasSize * 0.185);
+  const orbSize = Math.max(44, Math.round(canvasSize * 0.185));
 
   return (
     <div className="relative flex flex-col items-center justify-center w-full select-none">
-      {/* Fullscreen celebration confetti & shockwave overlay */}
-      <canvas
-        ref={fxCanvasRef}
-        className="pointer-events-none fixed inset-0 z-50"
-      />
+      {/* Standalone celebration overlay when parent didn't pass shared onCelebrate */}
+      {!onCelebrate && (
+        <canvas
+          ref={fxCanvasRef}
+          className="pointer-events-none fixed inset-0 z-50"
+        />
+      )}
 
       {/* Title & Live Pointer Indicator Pill */}
-      <div className="mb-3 flex flex-col items-center gap-2 text-center">
-        <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-white to-amber-300 drop-shadow">
-          {title}
-        </h2>
+      <div className={`${compact ? 'mb-1.5' : 'mb-3'} flex flex-col items-center gap-1.5 text-center`}>
+        {!compact && (
+          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-white to-amber-300 drop-shadow">
+            {title}
+          </h2>
+        )}
 
         <div
-          className={`inline-flex items-center gap-2.5 rounded-full border px-4 py-1.5 text-sm font-semibold backdrop-blur-md transition-all duration-200 ${
+          className={`inline-flex items-center gap-2 rounded-full border backdrop-blur-md transition-all duration-200 ${
+            compact ? 'px-3 py-1 text-xs' : 'px-4 py-1.5 text-sm'
+          } font-semibold ${
             isCelebrating
               ? 'border-amber-300/70 bg-amber-500/20 text-amber-100 shadow-[0_0_24px_rgba(251,191,36,0.45)] scale-105'
               : isSpinning
@@ -359,17 +383,17 @@ export function WheelStage({
           }`}
         >
           <span
-            className="h-2.5 w-2.5 rounded-full shadow-sm transition-colors duration-100"
+            className="h-2.5 w-2.5 shrink-0 rounded-full shadow-sm transition-colors duration-100"
             style={{
               backgroundColor: liveSlice?.option.color ?? '#f59e0b',
               boxShadow: `0 0 10px ${liveSlice?.option.color ?? '#f59e0b'}`,
             }}
           />
-          <span className="max-w-[200px] truncate">
+          <span className={`${compact ? 'max-w-[140px]' : 'max-w-[200px]'} truncate`}>
             {liveSlice ? liveSlice.option.label : '等待添加签项'}
           </span>
           {liveSlice && (
-            <span className="rounded-full bg-white/10 px-2 py-0.5 font-mono text-xs text-amber-200/90">
+            <span className="rounded-full bg-white/10 px-1.5 py-0.5 font-mono text-[11px] text-amber-200/90">
               {(liveSlice.probability * 100).toFixed(1)}%
             </span>
           )}
@@ -379,7 +403,9 @@ export function WheelStage({
       {/* Main High-DPI Canvas Wheel Container */}
       <div
         ref={containerRef}
-        className="relative flex items-center justify-center w-full max-w-[560px]"
+        className={`relative flex items-center justify-center w-full ${
+          compact ? 'max-w-[330px]' : 'max-w-[560px]'
+        }`}
       >
         <div
           className="relative flex items-center justify-center"
@@ -414,28 +440,37 @@ export function WheelStage({
                 ? '当前房间仅限房主抽签'
                 : isSpinning
                   ? '抽签进行中...'
-                  : '点击或按空格键开始抽签'
+                  : '点击开始抽签'
             }
           >
-            {/* Subtle animated hover halo */}
             {canOperate && !isSpinning && liveSlices.length > 0 && (
               <span className="pointer-events-none absolute inset-0 rounded-full border border-amber-300/60 animate-ping opacity-25" />
             )}
 
             {!canOperate ? (
               <>
-                <Lock className="w-5 h-5 mb-0.5 text-slate-400" />
-                <span className="text-[11px] font-bold tracking-wider">仅房主</span>
+                <Lock className={`${compact ? 'w-3.5 h-3.5' : 'w-5 h-5 mb-0.5'} text-slate-400`} />
+                {!compact && <span className="text-[11px] font-bold tracking-wider">仅房主</span>}
               </>
             ) : isSpinning ? (
               <>
-                <Sparkles className="w-5 h-5 mb-0.5 animate-spin text-amber-100" />
-                <span className="text-xs font-extrabold tracking-widest">开奖中</span>
+                <Sparkles
+                  className={`${compact ? 'w-4 h-4' : 'w-5 h-5 mb-0.5'} animate-spin text-amber-100`}
+                />
+                {!compact && <span className="text-xs font-extrabold tracking-widest">开奖中</span>}
               </>
             ) : (
               <>
-                <Zap className="w-5 h-5 mb-0.5 text-amber-300 transition-transform group-hover:scale-110 group-hover:text-yellow-200" />
-                <span className="text-sm sm:text-base font-black tracking-widest text-transparent bg-clip-text bg-gradient-to-b from-amber-100 to-amber-400">
+                <Zap
+                  className={`${
+                    compact ? 'w-3.5 h-3.5' : 'w-5 h-5 mb-0.5'
+                  } text-amber-300 transition-transform group-hover:scale-110 group-hover:text-yellow-200`}
+                />
+                <span
+                  className={`${
+                    compact ? 'text-[11px]' : 'text-sm sm:text-base'
+                  } font-black tracking-widest text-transparent bg-clip-text bg-gradient-to-b from-amber-100 to-amber-400`}
+                >
                   抽签
                 </span>
               </>
@@ -444,29 +479,33 @@ export function WheelStage({
         </div>
       </div>
 
-      {/* Bottom Primary Launch CTA & Keyboard Hint */}
-      <div className="mt-2 flex flex-wrap items-center justify-center gap-3">
+      {/* Bottom Launch CTA & Keyboard Hint */}
+      <div className={`${compact ? 'mt-1.5' : 'mt-2'} flex flex-wrap items-center justify-center gap-3`}>
         <button
           type="button"
           onClick={handleSpinClick}
           disabled={!canOperate || isSpinning || liveSlices.length === 0}
-          className={`relative overflow-hidden rounded-2xl px-8 py-3 text-base font-bold tracking-wide transition-all duration-200 ${
+          className={`relative overflow-hidden font-bold tracking-wide transition-all duration-200 ${
+            compact ? 'rounded-xl px-4 py-1.5 text-xs' : 'rounded-2xl px-8 py-3 text-base'
+          } ${
             !canOperate || isSpinning || liveSlices.length === 0
               ? 'bg-slate-800/70 text-slate-400 border border-white/10 cursor-not-allowed'
-              : 'bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 text-slate-950 shadow-[0_10px_35px_rgba(249,115,22,0.45)] hover:shadow-[0_12px_42px_rgba(251,191,36,0.65)] hover:-translate-y-0.5 active:translate-y-0 cursor-pointer'
+              : 'bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 text-slate-950 shadow-[0_8px_28px_rgba(249,115,22,0.4)] hover:shadow-[0_12px_36px_rgba(251,191,36,0.6)] hover:-translate-y-0.5 active:translate-y-0 cursor-pointer'
           }`}
         >
-          <span className="relative z-10 flex items-center gap-2">
-            <Sparkles className="w-4 h-4" />
+          <span className="relative z-10 flex items-center gap-1.5">
+            <Sparkles className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
             {isSpinning
-              ? '星轨旋转中...'
+              ? '旋转中...'
               : !canOperate
-                ? '等待房主发起抽签'
-                : '开始同步抽签'}
+                ? '等待房主'
+                : compact
+                  ? '单独转动'
+                  : '开始同步抽签'}
           </span>
         </button>
 
-        {canOperate && !isSpinning && liveSlices.length > 0 && (
+        {shouldBindSpace && canOperate && !isSpinning && liveSlices.length > 0 && (
           <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-slate-400">
             按
             <kbd className="rounded-md border border-white/15 bg-white/5 px-2 py-0.5 font-mono text-[11px] text-slate-300">

@@ -11,6 +11,9 @@ import {
   Sparkles,
   Check,
   Shuffle,
+  Compass,
+  ScrollText,
+  Copy,
 } from 'lucide-react';
 import {
   computeSlices,
@@ -18,27 +21,32 @@ import {
   PRESET_TEMPLATES,
   type PresetTemplate,
 } from '../../shared/probability';
-import type { ConfigPatch, DrawOption, ProbabilityMode } from '../../shared/types';
+import type { DrawOption, DrawPool, PoolConfigPatch } from '../../shared/types';
 
 interface OptionEditorProps {
-  title: string;
-  options: DrawOption[];
-  probabilityMode: ProbabilityMode;
-  removeAfterDraw: boolean;
+  pool: DrawPool;
+  poolIndex: number;
+  totalPools: number;
   canOperate: boolean;
-  onUpdateConfig: (patch: ConfigPatch) => void;
+  canAddMore: boolean;
+  onUpdatePool: (patch: PoolConfigPatch) => void;
   onRestoreAll: () => void;
+  onDuplicatePool: () => void;
+  onRemovePool: () => void;
 }
 
 export function OptionEditor({
-  title,
-  options,
-  probabilityMode,
-  removeAfterDraw,
+  pool,
+  poolIndex,
+  totalPools,
   canOperate,
-  onUpdateConfig,
+  canAddMore,
+  onUpdatePool,
   onRestoreAll,
+  onDuplicatePool,
+  onRemovePool,
 }: OptionEditorProps) {
+  const { title, mode, options, probabilityMode, removeAfterDraw } = pool;
   const [newLabel, setNewLabel] = useState('');
   const [showBulk, setShowBulk] = useState(false);
   const [bulkText, setBulkText] = useState('');
@@ -81,7 +89,7 @@ export function OptionEditor({
       enabled: true,
     };
 
-    onUpdateConfig({ options: [...options, nextOption] });
+    onUpdatePool({ options: [...options, nextOption] });
     setNewLabel('');
   };
 
@@ -97,7 +105,6 @@ export function OptionEditor({
     }
 
     const imported: DrawOption[] = lines.slice(0, 60).map((line, idx) => {
-      // Optional syntax: "SSR大奖 : 5" or "SSR大奖, 5"
       const weightMatch = line.match(/^(.+?)\s*[:：,，]\s*(\d+(?:\.\d+)?)$/);
       if (weightMatch) {
         return {
@@ -118,7 +125,7 @@ export function OptionEditor({
     });
 
     const hasCustomWeights = lines.some((l) => /[:：,，]\s*\d+(?:\.\d+)?$/.test(l));
-    onUpdateConfig({
+    onUpdatePool({
       options: imported,
       ...(hasCustomWeights ? { probabilityMode: 'manual' } : {}),
     });
@@ -135,7 +142,7 @@ export function OptionEditor({
       color: pickSliceColor(idx),
       enabled: true,
     }));
-    onUpdateConfig({
+    onUpdatePool({
       title: preset.title,
       probabilityMode: preset.probabilityMode,
       options: nextOptions,
@@ -144,21 +151,21 @@ export function OptionEditor({
 
   const handleUpdateOption = (id: string, patch: Partial<DrawOption>) => {
     if (!canOperate) return;
-    onUpdateConfig({
+    onUpdatePool({
       options: options.map((o) => (o.id === id ? { ...o, ...patch } : o)),
     });
   };
 
   const handleDeleteOption = (id: string) => {
     if (!canOperate) return;
-    onUpdateConfig({
+    onUpdatePool({
       options: options.filter((o) => o.id !== id),
     });
   };
 
   const handleEqualizeWeights = () => {
     if (!canOperate) return;
-    onUpdateConfig({
+    onUpdatePool({
       options: options.map((o) => ({ ...o, weight: 10 })),
     });
   };
@@ -166,13 +173,83 @@ export function OptionEditor({
   const handleShuffleColors = () => {
     if (!canOperate) return;
     const offset = Math.floor(Math.random() * 12);
-    onUpdateConfig({
+    onUpdatePool({
       options: options.map((o, i) => ({ ...o, color: pickSliceColor(i + offset) })),
     });
   };
 
   return (
     <div className="flex flex-col gap-4">
+      {/* Current Pool Context & Mode Switcher */}
+      <div className="rounded-2xl border border-amber-400/20 bg-gradient-to-r from-amber-500/[0.07] via-white/[0.03] to-rose-500/[0.06] p-2.5 flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="rounded-lg bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-black text-amber-300 shrink-0">
+              #{poolIndex + 1}
+            </span>
+            <span className="text-xs font-bold text-slate-200 truncate">
+              正在编辑此组配置
+            </span>
+          </div>
+
+          {canOperate && (
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={!canAddMore}
+                onClick={onDuplicatePool}
+                title="复制为新的一组"
+                className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-amber-400/40 hover:text-amber-200 disabled:opacity-40 cursor-pointer"
+              >
+                <Copy className="w-3 h-3" />
+                复制
+              </button>
+              {totalPools > 1 && (
+                <button
+                  type="button"
+                  onClick={onRemovePool}
+                  title="删除当前组"
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[11px] font-medium text-slate-400 hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  删除
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Mode Toggle for this pool */}
+        <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-950/70 p-0.5 border border-white/10">
+          <button
+            type="button"
+            disabled={!canOperate}
+            onClick={() => onUpdatePool({ mode: 'wheel' })}
+            className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-bold transition cursor-pointer ${
+              mode === 'wheel'
+                ? 'bg-gradient-to-r from-amber-400/25 to-orange-500/25 text-amber-200 border border-amber-400/40 shadow'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5" />
+            炫彩轮盘
+          </button>
+          <button
+            type="button"
+            disabled={!canOperate}
+            onClick={() => onUpdatePool({ mode: 'lots' })}
+            className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-bold transition cursor-pointer ${
+              mode === 'lots'
+                ? 'bg-gradient-to-r from-rose-500/25 to-amber-400/25 text-rose-200 border border-rose-400/40 shadow'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <ScrollText className="w-3.5 h-3.5" />
+            灵签摇筒
+          </button>
+        </div>
+      </div>
+
       {/* Editable Topic Title */}
       <div className="flex flex-col gap-1.5">
         <label className="text-xs font-medium uppercase tracking-wider text-slate-400">
@@ -183,7 +260,7 @@ export function OptionEditor({
           value={title}
           disabled={!canOperate}
           maxLength={40}
-          onChange={(e) => onUpdateConfig({ title: e.target.value })}
+          onChange={(e) => onUpdatePool({ title: e.target.value })}
           placeholder="输入抽签标题..."
           className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2 text-sm font-semibold text-white placeholder-slate-500 outline-none transition focus:border-amber-400/60 focus:ring-2 focus:ring-amber-400/20 disabled:opacity-60"
         />
@@ -218,7 +295,7 @@ export function OptionEditor({
             <button
               type="button"
               disabled={!canOperate}
-              onClick={() => onUpdateConfig({ probabilityMode: 'equal' })}
+              onClick={() => onUpdatePool({ probabilityMode: 'equal' })}
               className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
                 probabilityMode === 'equal'
                   ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 shadow'
@@ -231,7 +308,7 @@ export function OptionEditor({
             <button
               type="button"
               disabled={!canOperate}
-              onClick={() => onUpdateConfig({ probabilityMode: 'manual' })}
+              onClick={() => onUpdatePool({ probabilityMode: 'manual' })}
               className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
                 probabilityMode === 'manual'
                   ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 shadow'
@@ -251,7 +328,7 @@ export function OptionEditor({
               checked={removeAfterDraw}
               disabled={!canOperate}
               onChange={(e) =>
-                onUpdateConfig({ removeAfterDraw: e.target.checked })
+                onUpdatePool({ removeAfterDraw: e.target.checked })
               }
               className="h-3.5 w-3.5 accent-amber-400 rounded cursor-pointer"
             />
@@ -388,7 +465,7 @@ export function OptionEditor({
       </div>
 
       {/* Options List */}
-      <div className="flex flex-col gap-2 max-h-[380px] overflow-y-auto pr-1">
+      <div className="flex flex-col gap-2 max-h-[340px] overflow-y-auto pr-1">
         {options.map((opt) => {
           const prob = probById.get(opt.id) ?? 0;
           const pctLabel = opt.enabled ? `${(prob * 100).toFixed(1)}%` : '已排除';
