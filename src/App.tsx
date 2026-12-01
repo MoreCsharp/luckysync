@@ -15,6 +15,8 @@ import {
   Zap,
   Lock,
   ArrowLeftRight,
+  Spade,
+  Pencil,
 } from 'lucide-react';
 import { computeSlices, MAX_POOLS } from '../shared/probability';
 import type { ActiveDraw, DrawMode } from '../shared/types';
@@ -28,6 +30,21 @@ import { OptionEditor } from './components/OptionEditor';
 import { RoomBar } from './components/RoomBar';
 import { ResultModal } from './components/ResultModal';
 import { HistoryPanel } from './components/HistoryPanel';
+import { DdzArena } from './ddz/DdzArena';
+
+type AppTab = 'draw' | 'ddz';
+
+function getInitialAppTab(): AppTab {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tab') === 'ddz' || params.has('ddzRoom')) {
+      return 'ddz';
+    }
+  } catch {
+    // ignore
+  }
+  return 'draw';
+}
 
 export function App() {
   const {
@@ -57,7 +74,25 @@ export function App() {
     disableOption,
   } = useDrawRoom();
 
+  const [appTab, setAppTab] = useState<AppTab>(() => getInitialAppTab());
+  const [editingHeaderName, setEditingHeaderName] = useState(false);
+  const [headerNameDraft, setHeaderNameDraft] = useState(selfName);
   const [muted, setMuted] = useState<boolean>(() => soundEngine.isMuted());
+
+  const handleSwitchAppTab = useCallback((nextTab: AppTab) => {
+    setAppTab(nextTab);
+    try {
+      const url = new URL(window.location.href);
+      if (nextTab === 'ddz') {
+        url.searchParams.set('tab', 'ddz');
+      } else {
+        url.searchParams.delete('tab');
+      }
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore
+    }
+  }, []);
   const [rightTab, setRightTab] = useState<'options' | 'history'>('options');
   const [selectedPoolId, setSelectedPoolId] = useState<string>(
     () => state.pools[0]?.id ?? 'pool_1',
@@ -290,7 +325,7 @@ export function App() {
 
   // Global Spacebar shortcut in multi-pool grid view -> draw all simultaneously
   useEffect(() => {
-    if (!isMultiGrid) return;
+    if (appTab !== 'draw' || !isMultiGrid) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.code !== 'Space' || e.repeat) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -301,7 +336,7 @@ export function App() {
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isMultiGrid, canOperate, readyPoolCount, handleTriggerAll]);
+  }, [appTab, isMultiGrid, canOperate, readyPoolCount, handleTriggerAll]);
 
   const revealedPoolIds = useMemo(
     () => new Set(revealedDraws.map((d) => d.poolId)),
@@ -332,76 +367,103 @@ export function App() {
                   LuckSync
                 </h1>
                 <span className="rounded-md bg-amber-400/15 border border-amber-400/30 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
-                  同步抽签
+                  {appTab === 'ddz' ? '星境斗地主' : '同步抽签'}
                 </span>
-                {state.pools.length > 1 && (
+                {appTab === 'draw' && state.pools.length > 1 && (
                   <span className="rounded-md bg-indigo-500/20 border border-indigo-400/30 px-1.5 py-0.5 text-[10px] font-bold text-indigo-200">
                     {state.pools.length} 组并行
                   </span>
                 )}
               </div>
               <p className="hidden sm:block text-[11px] text-slate-400">
-                多转盘与摇签同屏 · 自定义概率 · 多人实时同频开奖
+                {appTab === 'ddz'
+                  ? '单机人机 + 多人联机混合 · 策略 AI 补位 · 记牌器与托管'
+                  : '多转盘与摇签同屏 · 自定义概率 · 多人实时同频开奖'}
               </p>
             </div>
           </div>
 
-          {/* Draw Mode Switcher (Switches selected pool's mode) */}
-          <nav className="order-3 sm:order-2 flex w-full sm:w-auto items-center justify-center gap-1 rounded-2xl border border-white/10 bg-white/[0.04] p-1">
-            {DRAW_MODES.map((m) => {
-              const active = selectedPool?.mode === m.id && m.available;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    if (!m.available) {
-                      showNotice(`${m.name}（${m.tagline}）即将上线！`);
-                      return;
-                    }
-                    if (!canOperate) {
-                      showNotice('当前房间仅允许房主切换抽签玩法');
-                      return;
-                    }
-                    if (!selectedPool) return;
-                    setPreviewModeNotice(null);
-                    setRevealedDraws([]);
-                    updatePool(selectedPool.id, { mode: m.id });
-                  }}
-                  title={
-                    state.pools.length > 1
-                      ? `切换当前选中「${selectedPool?.title}」的玩法`
-                      : m.tagline
-                  }
-                  className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
-                    active
-                      ? 'bg-gradient-to-r from-amber-400/20 to-rose-500/20 text-amber-200 border border-amber-400/40 shadow-[0_0_16px_rgba(251,191,36,0.2)]'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {m.id === 'wheel' ? (
-                    <Compass className="w-3.5 h-3.5" />
-                  ) : (
-                    <ScrollText className="w-3.5 h-3.5" />
-                  )}
-                  <span>{m.shortName}</span>
-                  {m.badge && (
-                    <span
-                      className={`rounded-full px-1.5 py-0.2 text-[9px] font-extrabold ${
-                        m.available
-                          ? 'bg-emerald-400/20 text-emerald-300'
-                          : 'bg-white/10 text-slate-400'
+          {/* Top-Level Tab Switcher + Draw Mode Switcher */}
+          <div className="order-3 sm:order-2 flex w-full sm:w-auto flex-wrap items-center justify-center gap-2">
+            {/* Independent App Tabs: Draw Hall vs Dou Dizhu */}
+            <nav className="flex items-center gap-1 rounded-2xl border border-white/15 bg-white/[0.05] p-1">
+              <button
+                type="button"
+                onClick={() => handleSwitchAppTab('draw')}
+                className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                  appTab === 'draw'
+                    ? 'bg-gradient-to-r from-amber-400/25 to-rose-500/25 text-amber-200 border border-amber-400/45 shadow-[0_0_14px_rgba(251,191,36,0.2)]'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>抽签厅</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchAppTab('ddz')}
+                className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                  appTab === 'ddz'
+                    ? 'bg-gradient-to-r from-emerald-400/25 to-teal-500/25 text-emerald-200 border border-emerald-400/45 shadow-[0_0_14px_rgba(16,185,129,0.25)]'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Spade className="h-3.5 w-3.5" />
+                <span>斗地主</span>
+                <span className="rounded-full bg-emerald-400/20 px-1.5 py-0.2 text-[9px] font-extrabold text-emerald-300">
+                  AI
+                </span>
+              </button>
+            </nav>
+
+            {/* Draw Mode Switcher (only shown on Draw Hall tab) */}
+            {appTab === 'draw' && (
+              <nav className="flex items-center justify-center gap-1 rounded-2xl border border-white/10 bg-white/[0.04] p-1">
+                {DRAW_MODES.map((m) => {
+                  const active = selectedPool?.mode === m.id && m.available;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        if (!m.available) {
+                          showNotice(`${m.name}（${m.tagline}）即将上线！`);
+                          return;
+                        }
+                        if (!canOperate) {
+                          showNotice('当前房间仅允许房主切换抽签玩法');
+                          return;
+                        }
+                        if (!selectedPool) return;
+                        setPreviewModeNotice(null);
+                        setRevealedDraws([]);
+                        updatePool(selectedPool.id, { mode: m.id });
+                      }}
+                      title={
+                        state.pools.length > 1
+                          ? `切换当前选中「${selectedPool?.title}」的玩法`
+                          : m.tagline
+                      }
+                      className={`flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                        active
+                          ? 'bg-white/10 text-amber-200 border border-amber-400/35'
+                          : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      {m.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+                      {m.id === 'wheel' ? (
+                        <Compass className="w-3.5 h-3.5" />
+                      ) : (
+                        <ScrollText className="w-3.5 h-3.5" />
+                      )}
+                      <span>{m.shortName}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+            )}
+          </div>
 
-          {/* Right Controls: Sound Toggle + Room Bar */}
+          {/* Right Controls: Sound Toggle + Room Bar (Draw) or Nickname Pill (DDZ) */}
           <div className="order-2 sm:order-3 flex items-center gap-2">
             <button
               type="button"
@@ -416,27 +478,66 @@ export function App() {
               {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
 
-            <RoomBar
-              roomId={roomId}
-              status={status}
-              latencyMs={latencyMs}
-              members={state.members}
-              selfId={selfId}
-              selfName={selfName}
-              isHost={isHost}
-              permission={state.permission}
-              onCreateRoom={createRoom}
-              onJoinRoom={joinRoom}
-              onLeaveRoom={leaveRoom}
-              onSetSelfName={setSelfName}
-              onChangePermission={updatePermission}
-            />
+            {appTab === 'draw' ? (
+              <RoomBar
+                roomId={roomId}
+                status={status}
+                latencyMs={latencyMs}
+                members={state.members}
+                selfId={selfId}
+                selfName={selfName}
+                isHost={isHost}
+                permission={state.permission}
+                onCreateRoom={createRoom}
+                onJoinRoom={joinRoom}
+                onLeaveRoom={leaveRoom}
+                onSetSelfName={setSelfName}
+                onChangePermission={updatePermission}
+              />
+            ) : editingHeaderName ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (headerNameDraft.trim()) setSelfName(headerNameDraft.trim());
+                  setEditingHeaderName(false);
+                }}
+                className="flex items-center gap-1 rounded-xl border border-amber-400/40 bg-slate-900/90 p-1"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={headerNameDraft}
+                  onChange={(e) => setHeaderNameDraft(e.target.value)}
+                  maxLength={20}
+                  className="w-28 bg-transparent px-2 py-1 text-xs font-bold text-white outline-none"
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-amber-400 px-2 py-1 text-xs font-bold text-slate-950 cursor-pointer"
+                >
+                  保存
+                </button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setHeaderNameDraft(selfName);
+                  setEditingHeaderName(true);
+                }}
+                title="点击修改你的牌友昵称"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-amber-400/40 hover:text-amber-200 cursor-pointer"
+              >
+                <span className="max-w-[110px] truncate">{selfName}</span>
+                <Pencil className="h-3 w-3 text-slate-400" />
+              </button>
+            )}
           </div>
         </div>
       </header>
 
-      {/* Floating Toast Banners */}
-      {(toastError || previewModeNotice) && (
+      {/* Floating Toast Banners (Draw Hall) */}
+      {appTab === 'draw' && (toastError || previewModeNotice) && (
         <div className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 px-4 w-full max-w-md">
           <div
             onClick={clearToastError}
@@ -452,8 +553,12 @@ export function App() {
         </div>
       )}
 
-      {/* Main Content Stage */}
-      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row lg:items-start lg:gap-7">
+      {/* Main Content Stage: Independent Tabs */}
+      {appTab === 'ddz' ? (
+        <DdzArena externalName={selfName} onCelebrate={handleCelebrate} />
+      ) : (
+        <>
+          <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row lg:items-start lg:gap-7">
         {/* Left / Center Stage: Single or Multi-Board Simultaneous Arena */}
         <section className="relative flex flex-1 flex-col items-center rounded-3xl border border-white/10 bg-gradient-to-b from-white/[0.04] to-transparent p-4 sm:p-5 lg:min-h-[680px] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
           {/* Subtle decorative top highlight */}
@@ -865,16 +970,18 @@ export function App() {
         </aside>
       </main>
 
-      {/* Celebratory Result Reveal Modal (Single or Multi-Pool Batch) */}
-      <ResultModal
-        draws={revealedDraws}
-        pools={state.pools}
-        canOperate={canOperate}
-        onClose={() => setRevealedDraws([])}
-        onDrawAgainSingle={(poolId) => triggerDraw(poolId)}
-        onDrawAgainAll={handleTriggerAll}
-        onDisableWinner={disableOption}
-      />
+          {/* Celebratory Result Reveal Modal (Single or Multi-Pool Batch) */}
+          <ResultModal
+            draws={revealedDraws}
+            pools={state.pools}
+            canOperate={canOperate}
+            onClose={() => setRevealedDraws([])}
+            onDrawAgainSingle={(poolId) => triggerDraw(poolId)}
+            onDrawAgainAll={handleTriggerAll}
+            onDisableWinner={disableOption}
+          />
+        </>
+      )}
     </div>
   );
 }

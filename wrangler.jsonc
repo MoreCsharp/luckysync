@@ -17,6 +17,10 @@
       {
         "name": "DRAW_ROOM",
         "class_name": "DrawRoom"
+      },
+      {
+        "name": "DDZ_ROOM",
+        "class_name": "DdzRoom"
       }
     ]
   },
@@ -24,6 +28,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["DrawRoom"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["DdzRoom"]
     }
   ]
 }

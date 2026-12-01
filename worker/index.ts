@@ -1,9 +1,11 @@
 import { DrawRoom } from './DrawRoom';
+import { DdzRoom } from './DdzRoom';
 
-export { DrawRoom };
+export { DrawRoom, DdzRoom };
 
 export interface Env {
   DRAW_ROOM: DurableObjectNamespace<DrawRoom>;
+  DDZ_ROOM: DurableObjectNamespace<DdzRoom>;
   ASSETS: Fetcher;
 }
 
@@ -59,6 +61,34 @@ export default {
       }
       const id = env.DRAW_ROOM.idFromName(roomId);
       const stub = env.DRAW_ROOM.get(id);
+
+      const forwardUrl = new URL(request.url);
+      forwardUrl.searchParams.set('roomId', roomId);
+      return stub.fetch(new Request(forwardUrl.toString(), request));
+    }
+
+    // Create a new Dou Dizhu multiplayer room: POST /api/ddz/rooms
+    if (url.pathname === '/api/ddz/rooms' && request.method === 'POST') {
+      const roomId = generateRoomCode(6);
+      const id = env.DDZ_ROOM.idFromName(roomId);
+      const stub = env.DDZ_ROOM.get(id);
+
+      await stub.fetch(`https://ddz.internal/init?roomId=${encodeURIComponent(roomId)}`, {
+        method: 'POST',
+      });
+
+      return Response.json({ roomId });
+    }
+
+    // Dou Dizhu WebSocket room connection: /api/ddz/rooms/:roomId/ws
+    const ddzWsMatch = url.pathname.match(/^\/api\/ddz\/rooms\/([^/]+)\/ws$/);
+    if (ddzWsMatch) {
+      const roomId = sanitizeRoomId(decodeURIComponent(ddzWsMatch[1]));
+      if (!roomId) {
+        return new Response('Invalid room code', { status: 400 });
+      }
+      const id = env.DDZ_ROOM.idFromName(roomId);
+      const stub = env.DDZ_ROOM.get(id);
 
       const forwardUrl = new URL(request.url);
       forwardUrl.searchParams.set('roomId', roomId);
