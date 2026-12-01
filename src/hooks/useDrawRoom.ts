@@ -72,7 +72,12 @@ function createInitialLocalState(self: StoredIdentity): RoomState {
       if (Array.isArray(parsed.pools) && parsed.pools.length > 0) {
         const pools: DrawPool[] = parsed.pools.slice(0, MAX_POOLS).map((p, idx) => ({
           id: p.id || `pool_${idx + 1}`,
-          title: p.title || (p.mode === 'lots' ? `灵签摇筒 ${idx + 1}` : `炫彩轮盘 ${idx + 1}`),
+          title:
+            typeof p.title === 'string'
+              ? p.title
+              : p.mode === 'lots'
+                ? `灵签摇筒 ${idx + 1}`
+                : `炫彩轮盘 ${idx + 1}`,
           mode: p.mode === 'lots' ? 'lots' : 'wheel',
           probabilityMode: p.probabilityMode === 'manual' ? 'manual' : 'equal',
           removeAfterDraw: Boolean(p.removeAfterDraw),
@@ -709,9 +714,12 @@ export function useDrawRoom(): UseDrawRoomResult {
         return;
       }
 
+      const displayTitle =
+        pool.title.trim() || (pool.mode === 'lots' ? '灵签摇筒' : '炫彩轮盘');
+
       const draw: ActiveDraw | null = createDrawPlan({
         poolId: pool.id,
-        poolTitle: pool.title,
+        poolTitle: displayTitle,
         mode: pool.mode,
         options: pool.options,
         probabilityMode: pool.probabilityMode,
@@ -722,7 +730,7 @@ export function useDrawRoom(): UseDrawRoomResult {
       });
 
       if (!draw) {
-        showError(`「${pool.title}」请至少保留一个有效签项后再开始抽签`);
+        showError(`「${displayTitle}」请至少保留一个有效签项后再开始抽签`);
         return;
       }
 
@@ -785,9 +793,12 @@ export function useDrawRoom(): UseDrawRoomResult {
         continue;
       }
 
+      const displayTitle =
+        pool.title.trim() || (pool.mode === 'lots' ? '灵签摇筒' : '炫彩轮盘');
+
       const draw = createDrawPlan({
         poolId: pool.id,
-        poolTitle: pool.title,
+        poolTitle: displayTitle,
         batchId,
         mode: pool.mode,
         options: pool.options,

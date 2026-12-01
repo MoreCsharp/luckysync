@@ -113,8 +113,8 @@ export class DrawRoom extends DurableObject {
         ? raw.id.trim().slice(0, 48)
         : `pool_${idx + 1}_${crypto.randomUUID().slice(0, 6)}`;
     const title =
-      typeof raw.title === 'string' && raw.title.trim()
-        ? raw.title.trim().slice(0, 40)
+      typeof raw.title === 'string'
+        ? raw.title.slice(0, 40)
         : mode === 'lots'
           ? `灵签摇筒 ${idx + 1}`
           : `炫彩轮盘 ${idx + 1}`;
@@ -421,7 +421,7 @@ export class DrawRoom extends DurableObject {
 
   private applyPoolPatch(pool: DrawPool, patch: PoolConfigPatch): void {
     if (typeof patch.title === 'string') {
-      pool.title = patch.title.trim().slice(0, 40) || '同步抽签';
+      pool.title = patch.title.slice(0, 40);
     }
     if (patch.mode === 'wheel' || patch.mode === 'lots') {
       if (pool.mode !== patch.mode) {
@@ -815,12 +815,15 @@ export class DrawRoom extends DurableObject {
         const pool = data.pools.find((p) => p.id === msg.poolId);
         if (!pool) return;
 
+        const displayTitle =
+          pool.title.trim() || (pool.mode === 'lots' ? '灵签摇筒' : '炫彩轮盘');
+
         const now = Date.now();
         if (this.isPoolBusy(pool, now)) {
           this.send(ws, {
             type: 'error',
             code: 'SPIN_IN_PROGRESS',
-            message: `「${pool.title}」正在抽签中，请等待本轮揭晓`,
+            message: `「${displayTitle}」正在抽签中，请等待本轮揭晓`,
           });
           return;
         }
@@ -830,7 +833,7 @@ export class DrawRoom extends DurableObject {
 
         const draw = createDrawPlan({
           poolId: pool.id,
-          poolTitle: pool.title,
+          poolTitle: displayTitle,
           mode: pool.mode,
           options: pool.options,
           probabilityMode: pool.probabilityMode,
@@ -844,7 +847,7 @@ export class DrawRoom extends DurableObject {
           this.send(ws, {
             type: 'error',
             code: 'NO_OPTIONS',
-            message: `「${pool.title}」请至少保留一个有效签项后再开始抽签`,
+            message: `「${displayTitle}」请至少保留一个有效签项后再开始抽签`,
           });
           return;
         }
@@ -913,9 +916,12 @@ export class DrawRoom extends DurableObject {
 
           this.applyPendingDisables({ poolId: pool.id });
 
+          const displayTitle =
+            pool.title.trim() || (pool.mode === 'lots' ? '灵签摇筒' : '炫彩轮盘');
+
           const draw = createDrawPlan({
             poolId: pool.id,
-            poolTitle: pool.title,
+            poolTitle: displayTitle,
             batchId,
             mode: pool.mode,
             options: pool.options,

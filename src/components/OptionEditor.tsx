@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -47,9 +47,18 @@ export function OptionEditor({
   onRemovePool,
 }: OptionEditorProps) {
   const { title, mode, options, probabilityMode, removeAfterDraw } = pool;
+  const [titleDraft, setTitleDraft] = useState(title);
+  const isTitleFocusedRef = useRef(false);
+  const isTitleComposingRef = useRef(false);
   const [newLabel, setNewLabel] = useState('');
   const [showBulk, setShowBulk] = useState(false);
   const [bulkText, setBulkText] = useState('');
+
+  useEffect(() => {
+    if (!isTitleFocusedRef.current) {
+      setTitleDraft(title);
+    }
+  }, [title]);
 
   const slices = useMemo(
     () => computeSlices(options, probabilityMode),
@@ -257,10 +266,35 @@ export function OptionEditor({
         </label>
         <input
           type="text"
-          value={title}
+          value={titleDraft}
           disabled={!canOperate}
           maxLength={40}
-          onChange={(e) => onUpdatePool({ title: e.target.value })}
+          onFocus={() => {
+            isTitleFocusedRef.current = true;
+          }}
+          onBlur={() => {
+            isTitleFocusedRef.current = false;
+            isTitleComposingRef.current = false;
+            if (titleDraft !== title) {
+              onUpdatePool({ title: titleDraft });
+            }
+          }}
+          onCompositionStart={() => {
+            isTitleComposingRef.current = true;
+          }}
+          onCompositionEnd={(e) => {
+            isTitleComposingRef.current = false;
+            const val = e.currentTarget.value;
+            setTitleDraft(val);
+            onUpdatePool({ title: val });
+          }}
+          onChange={(e) => {
+            const val = e.target.value;
+            setTitleDraft(val);
+            if (!isTitleComposingRef.current) {
+              onUpdatePool({ title: val });
+            }
+          }}
           placeholder="输入抽签标题..."
           className="w-full rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2 text-sm font-semibold text-white placeholder-slate-500 outline-none transition focus:border-amber-400/60 focus:ring-2 focus:ring-amber-400/20 disabled:opacity-60"
         />

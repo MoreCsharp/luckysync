@@ -488,7 +488,9 @@ export function App() {
                       ) : (
                         <Compass className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                       )}
-                      <span className="max-w-[110px] truncate">{pool.title}</span>
+                      <span className="max-w-[110px] truncate">
+                        {pool.title.trim() || '未命名抽签'}
+                      </span>
                       {isBusy && (
                         <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping shrink-0" />
                       )}
@@ -664,7 +666,7 @@ export function App() {
                           <Compass className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                         )}
                         <h3 className="truncate text-sm font-bold text-white">
-                          {pool.title}
+                          {pool.title.trim() || '未命名抽签'}
                         </h3>
                         {isSelected && (
                           <span className="hidden sm:inline-block shrink-0 rounded-full bg-amber-400/15 border border-amber-400/35 px-1.5 py-0.2 text-[10px] font-bold text-amber-200">

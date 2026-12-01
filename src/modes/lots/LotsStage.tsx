@@ -399,8 +399,8 @@ export function LotsStage({
       {/* Title & Status Pill */}
       <div className={`${compact ? 'mb-1' : 'mb-2'} flex flex-col items-center gap-1.5 text-center`}>
         {!compact && (
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-white to-rose-300 drop-shadow">
-            {title}
+          <h2 className="min-h-[1.75rem] text-xl sm:text-2xl font-bold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-white to-rose-300 drop-shadow">
+            {title.trim() || '未命名抽签'}
           </h2>
         )}
 
